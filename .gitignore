@@ -24,7 +24,7 @@ app/assets/cli-version.txt
 # 由 scripts/capture-walking-block.mjs + wb-import-capture.gd 从上游 JS 烘焙出的中间资源
 three/*/native/wb_*.res
 
-# 巨构角色：上游 Tripo AI 模型的裁剪产物，部署时由 three/megastructure/build.mjs 生成，不入库
+# 巨构角色：部署时由 three/megastructure/build.mjs 从 CC0 的 VRM + VRMA 上游素材合成，不入库
 three/megastructure/walker.glb
 
 # 本机专用（含密钥，绝不提交）

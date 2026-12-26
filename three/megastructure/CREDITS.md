@@ -10,9 +10,9 @@
 
 本工程把这套规则写成**程序化几何 + 第三人称漫游**，而不是 AI 出图：所有体块、窗格、柱列、
 巨环与云板都在 `native/megastructure.gd` 里由确定性随机生成，纹理、光照图、立面阴影图也全是
-运行时生成的。`native.pck` 只有 44KB 且只含 GDScript；第三人称角色是部署目录里单独的一份
-`walker.glb`（现成人物模型裁出来的，运行时 HTTP 拉取 + `GLTFDocument` 解析），**不进 pck、
-也不进仓库**，拉不到就退回程序化人形。
+运行时生成的。`native.pck` 只有 46KB 且只含 GDScript；第三人称角色是部署目录里单独的一份
+`walker.glb`（CC0 二游 VRM + CC0 VRMA 动作合成，运行时 HTTP 拉取 + `GLTFDocument` 解析），
+**不进 pck、也不进仓库**，拉不到就退回程序化人形。
 
 ## 复用与技术
 
@@ -31,12 +31,14 @@
 * **无限墙**：2600m 长墙 + 72 根柱列 + 每隔 6 根一盏极小柱顶灯，也是尺度标尺。
 * **第三人称 / 尺度标尺**：一个 1.8m 的带骨架人物（从 14, 0, 42 出发）既是玩家
   也是尺度标尺，旁边一辆 4.2m 的车留在原地。角色不再和建筑共用一个 `MultiMesh`，
-  主用 `walker.glb` 的 65 骨骼 + `walk` 动画，离线回落 `Node3D` 关节层级 +
-  低分段原语网格（详见「角色模型」一节）；
+  主用 `walker.glb` 的 148 骨骼 VRM 角色 + `idle`/`walk`/`run` 动画状态机，离线回落
+  `Node3D` 关节层级 + 低分段原语网格（详见「角色模型」一节）；
   `_pose_figure()` 每帧把 `figure_root` 贴到 `figure_pos`、绕 Y 转到 `face_yaw`
-  （移动方向，与相机 `yaw` 分离），并按 `walking` 同步 GLB 动画的 `speed_scale`。
+  （移动方向，与相机 `yaw` 分离），并调 `_sync_char_anim()` 按实测速度切状态、
+  对齐步频、暂停时冻结姿态。
   `_step_player()` 把左摇杆向量按相机 `yaw` 拆成
-  `fwd`/`right`，以 `WALK_SPEED=1.6` m/s（每秒不到一个身高）驱动小人前后左右极慢移动，
+  `fwd`/`right`，以 `WALK_SPEED=1.6` m/s（每秒不到一个身高，推满摇杆可加速到
+  `RUN_NOMINAL=2.9` m/s）驱动小人前后左右极慢移动，
   限制在 ±2400m 荒原内；小人的暖色光晕 `figure_halo` 跟着走。
   不推摇杆时保持 `face_yaw` 方向的**极慢自动漫游**（尺度标尺不能站死），
   动作越平静，巨物越显得巨大。
@@ -165,69 +167,127 @@ XZ 光照图会把贴地遮挡套到整面墙，整屏亮度掉到 21.8（`nonBl
   （阴影更冷青、亮边更暖赭）。地面与 XZ 光照图不变，两张图共用占位图与
   `_apply_lightmap()` 收口；纹理仍全是运行时生成，pck 不含贴图资源。
 
-## 角色模型（现成人物 GLB + 程序化人形回落）
+## 角色模型（CC0 二游 VRM + VRMA 动作 + 动画状态机）
 
-角色换过三版：最初是 6 个纯黑 `BoxMesh` 实例（躯干、方头、两腿两臂）塞进
-建筑的 `MultiMesh`，四肢只能绕自身中心整体转；第二版改成运行时 `Node3D` 关节层级 +
+角色换过四版：最初是 6 个纯黑 `BoxMesh` 实例；第二版是运行时 `Node3D` 关节层级 +
 低分段原语（33 个 `MeshInstance3D`、背包/肩带/靴子/边缘光、`sin(t*2.6)` 驱动髋膝肩肘
-四组关节、0.035m 起伏、64² 径向 alpha 软接触阴影），比积木像人，但**依然是一堆原语拼的**，
-观感不合格。第三版不再自己造人，改用仓库里现成的人物模型。
+四组关节、64² 径向 alpha 软接触阴影），依旧是一堆原语拼的，观感不合格；第三版用
+上游 Tripo AI 生成的 65 骨骼长枪兵 GLB（裁剪到只有 `walk` 一段动画），不是二游风格，
+而且动画与移动速度、状态完全不匹配。第四版整套换成 CC0 的 VRoid 二游角色 +
+CC0 的 VRMA 动作库，并把重定向、状态机、步频匹配一次补齐。
 
 ### 资产从哪来、为什么不进仓库
 
-`dl/long-wind/public/assets/models/enemy-spearman.glb` 是上游 `jbang2004/long-wind`
-作者用 Tripo AI 生成的角色（65 骨骼、1 个蒙皮网格、3 张贴图、7 段动画），
-`three/long-wind/UPSTREAM-CREDITS.md` 明确写它**不受 MIT 覆盖、按 Tripo AI 条款使用，
-请勿单独提取或再分发**。仓库既有做法就是二进制不入库：`three/long-wind/build.mjs`
-在部署时按 GitHub tree/raw 把上游素材拉到 gitignored 的 `dl/`。这里照抄这套：
-
-* `build.mjs`（本工程）由 `three-watch.mjs` 的 `build()` 每轮部署调用，
-  确认 `dl/` 里源模型在（缺则从上游 raw 拉 6.2MB），调
-  `scripts/stage-megastructure-walker.mjs` 的 `trimWalker()` 裁出 `walker.glb`
-  直接写进部署目录；输出不变就不重写，可重复执行。上游拉不到时只跳过角色资产，
-  **不让整轮部署失败**（否则 `__build` 不 bump、热重载也停了），游戏回落程序化人形。
-* `trimWalker()` 是纯函数：只保留 1 个网格 / 1 副骨架 / 1 张 basecolor /
-  `walk` 动画，丢掉法线、ORM 与另外 6 段动画，重建 glTF JSON + BIN（4 字节对齐），
-  6.2MB → 2,984,388B、md5 `03450573f8f20bcd0e3267612c2dca29`。
-  CLI 也可单独跑 `node scripts/stage-megastructure-walker.mjs [输出路径]` 复现。
-* `.gitignore` 忽略 `three/megastructure/walker.glb`，仓库不含任何 Tripo 二进制；
+* 模型 `Sendagaya_Shino.vrm`：VRoid Project / pixiv 官方样例「千驮谷筱」，VRM 0.x，
+  内嵌 `meta.licenseName=CC0`、`commercialUssageName=Allow`；镜像
+  `Chengyunlai/komorebi` 的 `assets/avatars/sendagaya-shino/Sendagaya_Shino.vrm`
+  带 provenance（源自 `madjin/vrm-samples` 固定提交）。15,074,328B，
+  153 节点 / 3 蒙皮网格 / 148 骨骼 / 17 张平涂贴图 / 1.645m 高。
+* 动画 `idle-01.vrma` / `walk.vrma` / `run-slow.vrma`：VRMA 1.0，
+  `SanHsien/voxavatar` 的 `public/assets/manifest.json` 逐条标注 **CC0 1.0 Universal**
+  （`sashii`「Sachi VRMA 1」；`walk`/`run-slow` 由 sashii 重定向自 JenJell 的 Josie 动作）。
+  下载后按清单 sha256 逐条核对。
+* 沿用仓库既有做法（`three/long-wind/build.mjs`、`unsung-vale/build.mjs`）：
+  `three/megastructure/build.mjs` 由 `three-watch.mjs` 的 `build()` 每轮部署调用，
+  `ensureWalkerSources()` 缺什么从 GitHub contents/git blob 拉到 gitignored 的
+  `dl/megastructure/`，`buildWalker()` 合成 `walker.glb` 直接写进部署目录；
+  输出不变就不重写，可重复执行。上游拉不到时只跳过角色资产，**不让整轮部署失败**
+  （否则 `__build` 不 bump、热重载也停了），游戏回落程序化人形。
+* `buildWalker()` 是纯函数，CLI 可单独跑
+  `node scripts/stage-megastructure-walker.mjs [输出路径]` 复现：
+  丢掉法线/发光/matcap/缩略图、VRM 扩展、41 组 morph target、表情与视线通道，
+  只留 17 张 basecolor（`KHR_materials_unlit` 保留，赛璐璐平涂），重建 glTF JSON + BIN
+  （4 字节对齐），15MB → 6,933,788B、md5 `91a216eb48d75dbc760f469ea696988a`，
+  内含 `idle`(7.967s) / `walk`(0.767s) / `run`(0.708s) 三段动画。
+* 平涂贴图里的制服/裤/鞋本来就暗，unlit 又完全不吃场景光。按各张 basecolor 的平均
+  亮度补 `baseColorFactor`（暗的 ×1.55、中等 ×1.18、脸/发/眼球保持 1.0，略偏暖），
+  A/B 过：不补时角色区亮度标准差 28.37、f0→f8 动作差 6.15；补完 45.11 / 7.49，
+  全身剪影在暗青巨构前才读得出来。也试过丢掉 `KHR_materials_unlit` 改吃 PBR 光，
+  反而更暗（同机位 y430 亮度 79 vs 91），已否决。
+* `.gitignore` 忽略 `three/megastructure/walker.glb`，仓库不含任何上游二进制；
   `universe-serve.mjs` 的 `.glb → model/gltf-binary` MIME 已就位。
-* 裁掉 ORM 后必须显式写 `metallicFactor=0.0` / `roughnessFactor=0.92`：
-  glTF 默认金属度 1，在这个没有反射探针的场景里人物漫反射为 0，会变一团黑。
 
-### 运行时加载
+### VRMA → VRM 0.x 重定向（照 pixiv/three-vrm 的完整链路）
+
+VRMA 是 VRM 1.0 归一化人形骨架的动画，通道值是**归一化 T-pose 骨架上节点的绝对
+局部旋转**（例如 `LeftUpperLeg` 静止旋转约 180° Y），直接贴到 VRM 0.x 的原始骨骼
+会把腿拧到背后。按 `three-vrm` 的三段代码复现，不靠猜：
+
+1. `VRMAnimationLoaderPlugin._parseAnimation`：把通道值换算成世界空间增量旋转
+   `a' = p * a * w⁻¹`（`p` = 父人形骨骼世界旋转，`w` = 该骨骼世界静止旋转）；
+   hips 位移按 hipsParent 世界矩阵变换。
+2. `createVRMAnimationHumanoidTracks`：VRM 0.x 是 −z 朝前，旋转四元数做 180° Y 翻转
+   `(x,y,z,w)→(−x,y,−z,w)`；hips 位移翻 x/z、y 不变，整体乘
+   `humanoidY / restHipsPosition.y`（这里 `0.93503 / 0.90799 = 1.0298`）。
+3. `VRMHumanoidRig.update()`：贴回原始骨架 `raw = P⁻¹ * rig * P * restQ`
+   （VRoid 0.x 所有节点静止旋转都是单位四元数，所以这一步恒等）。
+   通道目标按 `VRMC_vrm_animation.humanoid.humanBones` 映射到 VRM 的
+   `VRM.humanoid.humanBones` 节点，未映射的 `left/rightThumbMetacarpal` 跳过。
+
+另给 `idle` 补了 46 条带极小幅摆动（<0.12°）的「静止姿态」轨：glTF 导入器会把
+恒等于绑定姿态的整条轨优化掉，补完之后 Godot 才导入 49 条 idle 轨
+（walk 48、run 20），walk/run → idle 交叉淡入时腿、脊柱、手指都会拉回静止姿态。
+
+### 运行时加载 + 动画状态机
 
 `_figure()` 末尾调 `_load_character()`，从 `CHAR_URL`（与 `boot.gd` 同一个本地服务目录
-`18082/megastructure/walker.glb`）用 `HTTPRequest` 拉字节，成功则 `GLTFDocument.append_from_buffer()`
-+ `generate_scene()` 挂到 `figure_root`，`AnimationPlayer.play("walk")`：
+`18082/megastructure/walker.glb`）用 `HTTPRequest` 拉字节，成功则
+`GLTFDocument.append_from_buffer()` + `generate_scene()` 挂到 `figure_root`：
 
 * `req.use_threads = true` 是必须的：默认逐帧轮询一次只收 64KB，软件渲染/低帧率下
-  3MB 要几十帧；线程模式后台一次收完再回调，手机上也能立刻出现角色。
-* `CHAR_SCALE=1.84`：上游绑定姿态 AABB 0.98m，缩放后正好 1.8m
-  （实测 `global_aabb` 高 1.8036m），对得上 `PLAYER_R=0.8`、相机 1.35m `look_at`。
-* `CHAR_FACING=PI`：上游模型正面朝 −z，转 PI 对齐 `figure_root` 的 +z 前方，
-  第三人称相机看到的是**背面**（头部肤色占比 0）。
-* `figure_body.visible=false` 让程序化身体退位，贴地软阴影与那辆车继续用；
-  `_pose_figure()` 仍贴 `figure_root` 到 `figure_pos`/`face_yaw`，并按
-  `walking` 设 `char_ap.speed_scale`，暂停时世界时间与 `walk` 动画一起停。
+  7MB 要上百帧；线程模式后台一次收完再回调，手机上也能立刻出现角色。
+* `CHAR_SCALE=1.094`：VRM 绑定高 1.645m × 1.094 ≈ 1.78m（`Body` 变换后 AABB
+  1.7806m），对得上 `PLAYER_R=0.8`、相机 1.35m `look_at`。
+* `CHAR_FACING=PI`：VRM 0.x 正面 −z，转 PI 对齐 `figure_root` 的 +z 前方，
+  第三人称相机看到的是**背面**。
+* `figure_body.visible=false` 让程序化身体退位，贴地软阴影与那辆车继续用。
 * 网络失败 / HTTP 非 200 / glTF 解析失败都打印 `keep procedural` 并保留程序化人形，
   离线照样能玩；pck 仍只有 GDScript，热重载仍是改一个 `.gd` 就换画面。
 
-同机位角色区（x 560…720 / y 360…560）逐像素对比程序化人形与 GLB：
+**状态机不是「永远循环 walk」**：`_setup_char_anim()` 建一棵 `AnimationTree`，
+`AnimationNodeBlendTree` 里放 `AnimationNodeStateMachine`（idle/walk/run 三个
+`AnimationNodeAnimation` 状态、6 条双向 `AnimationNodeStateMachineTransition`、
+`xfade_time=0.22`），外层套 `AnimationNodeTimeScale` 调步频；三段片段都显式设
+`Animation.LOOP_LINEAR`（glTF 导入默认不循环）。
 
-| 指标（f0 / f16 / f31） | 程序化人形 | GLB 人物 |
+`_step_player()` 每帧用**实际位移**算 `move_speed`（撞墙顶住、沿墙滑动、暂停都自动
+归零），`_sync_char_anim()` 只按它决定状态并 `travel()` 走图上的过渡：
+
+| 实测速度 | 状态 | `AnimationNodeTimeScale` |
 | --- | --- | --- |
-| 区域量化色数 | 71 / 81 / 72 | 258 / 301 / 307 |
-| 区域亮度标准差 | 13.75 / 13.60 / 13.88 | 28.37 / 33.10 / 35.31 |
-| 区域帧间动作差（f0→f8） | 2.86 | 16.97 |
-| 区域平均亮度 | 28.08 / 27.86 / 27.81 | 36.27 / 40.22 / 42.38 |
+| `< 0.12` m/s（暂停 / 顶墙） | `idle` | 暂停时 0（冻结姿态），否则 1.0 |
+| `0.12 … 2.1` m/s（自动漫游 / 轻推摇杆） | `walk` | `clamp(v / 1.6, 0.55, 1.5)` |
+| `>= 2.1` m/s（摇杆推到底） | `run` | `clamp(v / 2.9, 0.7, 1.4)` |
 
-色数约 3.7 倍、标准差约 2.4 倍、步态动作差近 6 倍，不再是低分段原语的平滑色块，
-而是有贴图、装备与骨骼动画的真人剪影。全屏三套 MMO 自检 base `11.176` /
-left `11.709` / look `37.241` 全 `verdict: ok`，`--wb-collide` 逐字不变，
-`--main-pack` pck 渲 24 帧 `10.374 / ok`、无 shader 编译报错、只一次冷启动 swap，
-日志两次（内置脚本 + 冷启动 swap 后）都出现
-`[megastructure-char] loaded bytes=2984388 bones=65 walk=2.33333325386047`。
+摇杆推到底时 `_step_player()` 把速度放大到 `RUN_NOMINAL=2.9` m/s，状态机才真的
+有 run 可切；步频按名义速度归一，脚掌推进与人物位移同步，不再原地滑步。
+`AnimationTree` 对未覆盖的轨自动回落绑定姿态，交叉淡入不会残留上一帧姿势。
+
+`--wb-anim` 自检按帧走完整输入链路（不直接改 `char_state`）：自动漫游 → 推满摇杆
+→ 松手暂停，日志依次出现
+
+```
+[megastructure-anim] tree ready states=["idle", "walk", "run"] xfade=0.22
+[megastructure-char] loaded bytes=6933788 bones=148 clips=["idle", "run", "walk"]
+[megastructure-anim] idle -> walk speed=1.60
+[megastructure-anim] walk -> run speed=2.90
+[megastructure-anim] run -> idle speed=0.00
+```
+
+同机位角色区（x 560…720 / y 360…560）对比上一版长枪兵 GLB 与本版二游 VRM：
+
+| 指标（f0 / f16 / f31） | 上一版 GLB | 本版二游 VRM |
+| --- | --- | --- |
+| 区域亮度标准差 | 28.37 / 33.10 / 35.31 | 45.11 / 39.16 / 42.60 |
+| 区域平均亮度 | 36.27 / 40.22 / 42.38 | 40.46 / 37.44 / 38.84 |
+| 区域帧间动作差（f0→f8 / f0→f31） | 16.97 / 18.47 | 7.49 / 9.65 |
+
+平涂贴图本来色块少（区域量化色数约 94~101，上一版写实贴图 258~307），换来的是
+二游该有的干净轮廓；亮度标准差提高 1.4 倍，暗制服不再糊进背景。全屏三套 MMO 自检
+`shots-vrma-base` `10.783` / `shots-vrma-left` `12.277` / `shots-vrma-look` `37.624`
+全 `verdict: ok`，`--wb-collide` 逐字不变（`inside=0 past_wall=0`），
+`--main-pack` pck 渲 24 帧 `10.410 / ok`、无 shader 编译报错、只一次冷启动 swap，
+日志两次都出现 `[megastructure-char] loaded bytes=6933788 bones=148 clips=["idle", "run", "walk"]`。
 
 ## 第三人称漫游（默认）
 
@@ -395,6 +455,25 @@ node scripts/png-pixels.mjs /root/workspace/shots-glb-base
 node scripts/png-pixels.mjs /root/workspace/shots-glb-left
 node scripts/png-pixels.mjs /root/workspace/shots-glb-look
 # 应打印：[megastructure-char] loaded bytes=2984388 bones=65 walk=2.33333325386047
+
+# 二游 VRM + VRMA 动画状态机验收（本版）
+node scripts/stage-megastructure-walker.mjs
+node three/megastructure/build.mjs /root/workspace/godot-web/megastructure
+curl -s -o /dev/null -w 'walker.glb %{http_code} %{size_download}\n' \
+  http://127.0.0.1:18082/megastructure/walker.glb
+# 状态机自检：按帧走完整输入链路，日志应依次 idle->walk / walk->run / run->idle
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 24 --fps 4 \
+  --out /root/workspace/shots-anim-sm --godot-args '--wb-anim'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 32 --fps 4 \
+  --out /root/workspace/shots-vrma-base
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 32 --fps 4 \
+  --out /root/workspace/shots-vrma-left --godot-args '--wb-stick=left'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 32 --fps 4 \
+  --out /root/workspace/shots-vrma-look --godot-args '--wb-stick=look'
+node scripts/png-pixels.mjs /root/workspace/shots-vrma-base
+node scripts/png-pixels.mjs /root/workspace/shots-vrma-left
+node scripts/png-pixels.mjs /root/workspace/shots-vrma-look
+# 应打印：[megastructure-char] loaded bytes=6933788 bones=148 clips=["idle", "run", "walk"]
 
 # 立面阴影烘焙 + 近场 CSM 验收：同上三套
 node scripts/godot-shot.mjs --project three/megastructure/native --frames 32 --fps 4 \
@@ -623,12 +702,15 @@ A/B 拆开看：`shadow=1.0` 关掉立面图只留 CSM 收窄时色数 270、std
 f120 429→481）。高度雾仍保持 `fog_height=8` / `fog_height_density=0.0022`：
 试过抬到 14 / 26，画面指标几乎不变，就没有引入无谓的参数改动。
 
-`native.pck` 44256B、md5 `d33a80845030456589af4d07e580ffe6`（含修好冷启动的 `boot.gdc`
+`native.pck` 46768B、md5 `33e3e23d1f1c01e6115fa8c916dc840d`（含修好冷启动的 `boot.gdc`
 与 MMO 操控 + 自动漫游 + 碰撞 + 混凝土纹理 + 光照图烘焙 + 立面阴影烘焙 +
-近场 CSM + GLB 角色加载 + 程序化人形回落版内置脚本），与 `18082/megastructure/native.pck` 一致；
+近场 CSM + CC0 二游 VRM 角色加载 + AnimationTree 动画状态机 + 程序化人形回落版内置脚本），
+与 `18082/megastructure/native.pck` 一致；
 `18082/megastructure/megastructure.gd` 与本地源码 md5
-`10c4dbd6e0c8809da7806ded1f4f829a` 一致。`three-watch.mjs` 会在源码/导出变化后
-自动部署并 bump `__build`，所以这次角色改动在手机上也会热重载生效
-（纹理与两张光照图是运行时生成的，pck 体积变化只来自 GDScript 代码
+`56747ed2734445b186b2f34e1e13b7c6` 一致；
+`18082/megastructure/walker.glb` 6,933,788B、md5
+`91a216eb48d75dbc760f469ea696988a`，与 `buildWalker()` 复现结果一致。
+`three-watch.mjs` 会在源码/导出变化后自动部署并 bump `__build`，所以这次角色改动
+在手机上也会热重载生效（纹理与两张光照图是运行时生成的，pck 体积变化只来自 GDScript 代码
 （含 shader 字符串与生成代码），不含任何贴图资源；`walker.glb` 由 `build.mjs`
 部署到同一目录，运行时 HTTP 拉取，既不进 pck 也不进仓库）。

@@ -8,8 +8,9 @@ extends Node3D
   电影分镜可切换。
 
 纯 GDScript 生成，无外部资源：一个 MultiMesh 承载全部混凝土体块/窗格/柱列，
-另一组承载云板与巨环；角色是运行时原语拼的 Node3D 关节层级（含软接触阴影）；
-全屏 canvas shader 做体积光晕、暗角、颗粒与淡入淡出。
+另一组承载云板与巨环；角色运行时 HTTP 拉部署目录的 CC0 二游 VRM/VRMA 合成 GLB，
+用 AnimationTree 状态机按实测速度切 idle/walk/run 并匹配步频，离线回落原语关节层级
+（含软接触阴影）；全屏 canvas shader 做体积光晕、暗角、颗粒与淡入淡出。
 复用 walking-block 原生版的 _emit/_mat/POST_GLSL 与电影分镜骨架。
 """
 
@@ -49,8 +50,16 @@ const PLAYER_R := 0.8             # 小人贴地碰撞半径（1.8m 高、肩宽
 # 交给 GLTFDocument 解析（设备内嵌的就是完整 Godot，gltf 模块在）。pck 不放二进制，
 # 拉不到就退回程序化人形，离线照样能玩。
 const CHAR_URL := "http://127.0.0.1:18082/megastructure/walker.glb"
-const CHAR_SCALE := 1.84          # 上游模型绑定姿态 0.98m，缩到 1.8m
-const CHAR_FACING := PI          # 上游模型正面为 −z，转 PI 对齐 figure_root 的 +z 前方
+const CHAR_SCALE := 1.094         # CC0 VRM 绑定高 1.645m，缩放到 1.8m 尺度标尺
+const CHAR_FACING := PI          # VRM 0.x 正面 −z，转 PI 对齐 figure_root 的 +z 前方
+# 动画状态机：idle / walk / run 三段 CC0 VRMA 片段，按**实测位移速度**切换并交叉淡入。
+# 片段名义速度用来把步频对齐移动速度，避免原地滑步；推满摇杆会加速到 run 的名义速度。
+const ANIM_STATES := ["idle", "walk", "run"]
+const ANIM_BLEND := 0.22          # 状态间 xfade 秒数
+const IDLE_SPEED := 0.12          # 低于它就是站定（含撞墙顶住）
+const RUN_SPEED := 2.1            # 高于它切 run
+const WALK_NOMINAL := 1.6         # walk 片段名义速度 m/s = WALK_SPEED
+const RUN_NOMINAL := 2.9          # run 片段名义速度 m/s
 
 # 光照图烘焙：把全场静态体块栅格化成 XZ 高度场，再一次性算出天空可见度(AO)
 # 与太阳可见度(接触阴影/反弹)，存进一张运行时生成的 RGBA 光照图。
@@ -100,6 +109,8 @@ var look_last: Vector2
 var face_yaw: float = PI          # 人物朝向，与相机 yaw 分离（MMO 标准）
 var stick_vp: Vector2 = Vector2.ZERO
 var look_auto: float = 0.0        # 自检：模拟右侧持续拖动的像素/秒
+var anim_stage: int = 0           # 自检：按阶段驱动输入链路，验收动画状态机转移
+var anim_frames: int = 0
 var blockers: Array = []          # 贴地实心体的 x/z 矩形，挡住小人别穿墙
 var frame: int = 0
 var fps_t0: int = 0
@@ -112,7 +123,11 @@ var figure_hip: Array = []       # 左右髋 pivot
 var figure_knee: Array = []      # 左右膝 pivot
 var figure_arm: Array = []       # 左右肩 pivot
 var figure_elbow: Array = []     # 左右肘 pivot
-var char_ap: AnimationPlayer     # GLB 角色的 walk 动画
+var char_ap: AnimationPlayer     # GLB 角色的 idle / walk / run 片段
+var char_tree: AnimationTree     # 真正的动画状态机（AnimationNodeStateMachine + TimeScale）
+var char_playback: AnimationNodeStateMachinePlayback
+var char_state: String = "idle"  # 当前状态，自检日志可读
+var move_speed: float = 0.0      # 实测位移速度 m/s：状态机与步频都读它
 var cloud_mm: MultiMesh
 var cloud_items: Array = []
 
@@ -562,12 +577,75 @@ func _on_character(result: int, code: int, _headers: PackedStringArray, body: Pa
 	figure_root.add_child(sc)
 	figure_body.visible = false     # 程序化身体退位，贴地软阴影继续用
 	char_ap = sc.find_child("AnimationPlayer", true, false) as AnimationPlayer
-	if char_ap != null:
-		char_ap.play("walk")
+	_setup_char_anim()
 	var sk := sc.find_child("Skeleton3D", true, false) as Skeleton3D
-	print("[megastructure-char] loaded bytes=%d bones=%d walk=%s" % [
+	print("[megastructure-char] loaded bytes=%d bones=%d clips=%s" % [
 		body.size(), sk.get_bone_count() if sk != null else 0,
-		char_ap.get_animation("walk").length if char_ap != null and char_ap.has_animation("walk") else 0.0])
+		str(char_ap.get_animation_list()) if char_ap != null else "none"])
+
+# 三段动画不是「永远循环 walk」：建一棵 AnimationTree，状态机里 idle/walk/run 三个
+# AnimationNodeAnimation 状态双向 xfade，外层 AnimationNodeTimeScale 用实测速度调步频。
+# AnimationNodeStateMachinePlayback.travel() 走图上的过渡，所以切换有交叉淡入；
+# AnimationTree 对未覆盖的轨自动回落到绑定姿态，切 idle 不会把腿卡在走路最后一帧。
+func _setup_char_anim() -> void:
+	if char_ap == null:
+		return
+	for an in char_ap.get_animation_list():
+		char_ap.get_animation(an).loop_mode = Animation.LOOP_LINEAR
+	var bt := AnimationNodeBlendTree.new()
+	var ts := AnimationNodeTimeScale.new()
+	var sm := AnimationNodeStateMachine.new()
+	bt.add_node("scale", ts)
+	bt.add_node("sm", sm)
+	for st in ANIM_STATES:
+		var an := AnimationNodeAnimation.new()
+		an.animation = StringName(st)
+		sm.add_node(StringName(st), an)
+	for from_st in ANIM_STATES:
+		for to_st in ANIM_STATES:
+			if from_st == to_st:
+				continue
+			var tr := AnimationNodeStateMachineTransition.new()
+			tr.xfade_time = ANIM_BLEND
+			tr.advance_mode = AnimationNodeStateMachineTransition.ADVANCE_MODE_AUTO
+			sm.add_transition(StringName(from_st), StringName(to_st), tr)
+	bt.connect_node("scale", 0, "sm")
+	bt.connect_node("output", 0, "scale")
+	char_tree = AnimationTree.new()
+	char_tree.tree_root = bt
+	figure_root.add_child(char_tree)
+	char_tree.anim_player = char_tree.get_path_to(char_ap)
+	char_tree.active = true
+	print("[megastructure-anim] tree ready states=%s xfade=%.2f" % [str(ANIM_STATES), ANIM_BLEND])
+
+# 状态转移只看实测速度：暂停/撞墙顶住 → idle；慢走/自动漫游 → walk；推满摇杆 → run。
+# 步频 = 实测速度 / 片段名义速度，脚掌推进与人物位移同步；暂停时 TimeScale 归零冻结姿态。
+func _sync_char_anim() -> void:
+	if char_tree == null:
+		return
+	if char_playback == null:
+		char_playback = char_tree.get("parameters/sm/playback") as AnimationNodeStateMachinePlayback
+		if char_playback == null:
+			return
+		char_playback.start("idle")
+	var want := "idle"
+	if walking:
+		if move_speed >= RUN_SPEED:
+			want = "run"
+		elif move_speed >= IDLE_SPEED:
+			want = "walk"
+	if want != char_state:
+		char_playback.travel(want)
+		print("[megastructure-anim] %s -> %s speed=%.2f" % [char_state, want, move_speed])
+		char_state = want
+	var scale := 1.0
+	if not walking:
+		scale = 0.0
+	elif want == "walk":
+		scale = clampf(move_speed / WALK_NOMINAL, 0.55, 1.5)
+	elif want == "run":
+		scale = clampf(move_speed / RUN_NOMINAL, 0.7, 1.4)
+	char_tree.set("parameters/scale/scale", scale)
 
 # 第三人称下这个 1.8m 的小人既是玩家也是尺度标尺：根部绕 Y 转到 face_yaw（移动方向），
 # GLB 到位时由骨骼动画走，程序化身体的髋/膝/肩/肘步态只作为离线回落（此时才可见）。
@@ -576,9 +654,8 @@ func _pose_figure() -> void:
 		return
 	figure_root.position = figure_pos
 	figure_root.rotation.y = face_yaw
-	# 暂停时世界时间与 GLB 的 walk 动画一起停
-	if char_ap != null:
-		char_ap.speed_scale = 1.0 if walking else 0.0
+	# GLB 到位时由状态机接管；下面这套髋/膝/肩/肘步态只作为离线回落（此时才可见）
+	_sync_char_anim()
 	var step := sin(t * 2.6)
 	figure_body.position.y = 0.035 * absf(step)
 	figure_body.rotation.x = 0.045 - 0.02 * absf(step)
@@ -616,20 +693,26 @@ func _blocked(p: Vector3) -> bool:
 # 人物朝移动方向平滑转身，相机 yaw 独立（MMO 手感）；暂停时世界时间与移动一起停。
 func _step_player(delta: float) -> void:
 	if not walking:
+		move_speed = 0.0
 		return
+	var before := figure_pos
+	move_speed = 0.0
 	var v := stick_l
 	var dir: Vector3
 	var speed: float
+	var boost := 1.0
 	if v.length() > STICK_DEAD:
 		var fwd := Vector3(sin(yaw), 0.0, cos(yaw))
 		var right := Vector3(-cos(yaw), 0.0, sin(yaw))
 		dir = (fwd * (-v.y) + right * v.x).normalized()
 		speed = clampf(v.length(), 0.0, 1.0)
+		# 摇杆推到底加速到 run 的名义速度，状态机才会真的切到 run；自动漫游仍是 walk
+		boost = 1.0 + (RUN_NOMINAL / WALK_SPEED - 1.0) * clampf((speed - 0.72) / 0.28, 0.0, 1.0)
 	else:
 		dir = Vector3(sin(face_yaw), 0.0, cos(face_yaw))
 		speed = 1.0
 	face_yaw = lerp_angle(face_yaw, atan2(dir.x, dir.z), clampf(delta * 8.0, 0.0, 1.0))
-	var step := WALK_SPEED * delta * speed
+	var step := WALK_SPEED * delta * speed * boost
 	var np := figure_pos + dir * step
 	np.x = clampf(np.x, -2400.0, 2400.0)
 	np.z = clampf(np.z, -2400.0, 2400.0)
@@ -648,6 +731,8 @@ func _step_player(delta: float) -> void:
 				face_yaw += 2.4 * delta
 			return
 	figure_pos = np
+	# 用实际位移算速度：撞墙顶住 / 沿墙滑动时步态与状态机都跟着变，不会原地踏步
+	move_speed = (figure_pos - before).length() / maxf(delta, 0.0001)
 	if figure_halo != null:
 		figure_halo.p = figure_pos + Vector3(0, 2.2, 0)
 
@@ -1288,6 +1373,23 @@ func _selfcheck_stick() -> void:
 			look_auto = 40.0
 		elif a == "--wb-collide":
 			_selfcheck_collide()
+		elif a == "--wb-anim":
+			anim_stage = 1
+
+# 动画状态机自检：不直接改 char_state，而是按阶段走完整输入链路，让实测速度自己驱动
+# 状态转移。预期日志依次出现 idle->walk(1.60) / walk->run(2.90) / run->idle(0.00)。
+func _anim_script() -> void:
+	# 按帧而不是按 t：headless / Xvfb 首帧 delta 可能差很多，帧数保证三段都跑到
+	anim_frames += 1
+	if anim_stage == 1 and anim_frames >= 6:
+		anim_stage = 2
+		var p := sticks.base + Vector2(STICK_R, 0.0)
+		_stick_press(-1, p)
+		_stick_drag(-1, p)
+	elif anim_stage == 2 and anim_frames >= 14:
+		anim_stage = 3
+		_stick_release(-1)
+		walking = false
 
 # 从墙前直冲无限墙跑 300s 等效步数，断言人物从不进入任何阻挡矩形、不越过墙面
 func _selfcheck_collide() -> void:
@@ -1321,6 +1423,8 @@ func _process(delta: float) -> void:
 		t += delta
 	if sticks != null and get_viewport().get_visible_rect().size != stick_vp:
 		_restick_bases()
+	if anim_stage > 0:
+		_anim_script()
 	if look_auto > 0.0:
 		if look_id == -2:
 			look_id = -1
@@ -1339,8 +1443,8 @@ func _process(delta: float) -> void:
 		frame = 0
 		fps_t0 = now
 	if hud != null:
-		hud.text = "巨构 · 绝对尺度 · %.0f fps · %s\n左下摇杆行走 · 右侧拖动转视角 · 轻点%s" % [
-			fps, ("电影 " + shot_name) if film else "第三人称", "暂停" if walking else "继续"]
+		hud.text = "巨构 · 绝对尺度 · %.0f fps · %s\n左下摇杆行走 · 右侧拖动转视角 · %s · 轻点%s" % [
+			fps, ("电影 " + shot_name) if film else "第三人称", char_state, "暂停" if walking else "继续"]
 
 # 用 _input 而不是 _unhandled_input：shared/godot/web_fps_touch_base.gd 已注明，
 # 带全屏 HUD/Control 的工程里触摸衍生的输入会被 Control 先消费，后者收不到。
