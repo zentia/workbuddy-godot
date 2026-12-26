@@ -167,14 +167,18 @@ XZ 光照图会把贴地遮挡套到整面墙，整屏亮度掉到 21.8（`nonBl
   （阴影更冷青、亮边更暖赭）。地面与 XZ 光照图不变，两张图共用占位图与
   `_apply_lightmap()` 收口；纹理仍全是运行时生成，pck 不含贴图资源。
 
-## 角色模型（CC0 二游 VRM + VRMA 动作 + 动画状态机）
+## 角色模型（CC0 二游 VRM + VRMA 动作 + 动画状态机 + MToon 渲染链）
 
-角色换过四版：最初是 6 个纯黑 `BoxMesh` 实例；第二版是运行时 `Node3D` 关节层级 +
+角色换过五版：最初是 6 个纯黑 `BoxMesh` 实例；第二版是运行时 `Node3D` 关节层级 +
 低分段原语（33 个 `MeshInstance3D`、背包/肩带/靴子/边缘光、`sin(t*2.6)` 驱动髋膝肩肘
 四组关节、64² 径向 alpha 软接触阴影），依旧是一堆原语拼的，观感不合格；第三版用
 上游 Tripo AI 生成的 65 骨骼长枪兵 GLB（裁剪到只有 `walk` 一段动画），不是二游风格，
 而且动画与移动速度、状态完全不匹配。第四版整套换成 CC0 的 VRoid 二游角色 +
-CC0 的 VRMA 动作库，并把重定向、状态机、步频匹配一次补齐。
+CC0 的 VRMA 动作库，并把重定向、状态机、步频匹配一次补齐。第五版补上第四版缺的
+**原生二游渲染链**：第四版把 VRM/MToon 材质退化成了 `KHR_materials_unlit` 平涂并
+按贴图均值硬提亮度，人物等于一张不吃光的纸片，眼线/睫毛的深红 `baseColorFactor`
+还被亮度补偿冲掉；这一版把 17 组 MToon 参数、matcap 边缘光与头发高光贴图从上游
+保留下来，运行时重建三段赛璐璐漫反射 + 反面外扩描边。
 
 ### 资产从哪来、为什么不进仓库
 
@@ -195,15 +199,16 @@ CC0 的 VRMA 动作库，并把重定向、状态机、步频匹配一次补齐�
   （否则 `__build` 不 bump、热重载也停了），游戏回落程序化人形。
 * `buildWalker()` 是纯函数，CLI 可单独跑
   `node scripts/stage-megastructure-walker.mjs [输出路径]` 复现：
-  丢掉法线/发光/matcap/缩略图、VRM 扩展、41 组 morph target、表情与视线通道，
-  只留 17 张 basecolor（`KHR_materials_unlit` 保留，赛璐璐平涂），重建 glTF JSON + BIN
-  （4 字节对齐），15MB → 6,933,788B、md5 `91a216eb48d75dbc760f469ea696988a`，
+  丢掉法线/缩略图、VRM 扩展、41 组 morph target、表情与视线通道，保留 17 张
+  basecolor + `Matcap_Rim` / `Matcap_RimHair` / 头发 `_spe` 高光图（共 20 张），
+  并把 17 组 `VRM/MToon` 材质参数写进 `asset.extras.wb_mtoon`，重建 glTF JSON + BIN
+  （4 字节对齐），15MB → 7,179,024B、md5 `1d394f7fa7576a9462c54b3f02041e38`，
   内含 `idle`(7.967s) / `walk`(0.767s) / `run`(0.708s) 三段动画。
-* 平涂贴图里的制服/裤/鞋本来就暗，unlit 又完全不吃场景光。按各张 basecolor 的平均
-  亮度补 `baseColorFactor`（暗的 ×1.55、中等 ×1.18、脸/发/眼球保持 1.0，略偏暖），
-  A/B 过：不补时角色区亮度标准差 28.37、f0→f8 动作差 6.15；补完 45.11 / 7.49，
-  全身剪影在暗青巨构前才读得出来。也试过丢掉 `KHR_materials_unlit` 改吃 PBR 光，
-  反而更暗（同机位 y430 亮度 79 vs 91），已否决。
+* **不再写 `KHR_materials_unlit`、也不再改 `baseColorFactor`**：unlit 让角色完全不吃
+  场景光，亮度补偿（暗贴图 ×1.55）又把眼线/睫毛的深红 `baseColorFactor` 覆盖掉，
+  这是第四版「狗模型」的根因。现在材质走标准 PBR 描述，GLTFDocument 生成带
+  `albedo_texture` / `albedo_color` 的 `StandardMaterial3D`，运行时按材质名换成
+  MToon 风格 shader（见下）。
 * `.gitignore` 忽略 `three/megastructure/walker.glb`，仓库不含任何上游二进制；
   `universe-serve.mjs` 的 `.glb → model/gltf-binary` MIME 已就位。
 
@@ -227,6 +232,55 @@ VRMA 是 VRM 1.0 归一化人形骨架的动画，通道值是**归一化 T-pose
 另给 `idle` 补了 46 条带极小幅摆动（<0.12°）的「静止姿态」轨：glTF 导入器会把
 恒等于绑定姿态的整条轨优化掉，补完之后 Godot 才导入 49 条 idle 轨
 （walk 48、run 20），walk/run → idle 交叉淡入时腿、脊柱、手指都会拉回静止姿态。
+
+### MToon 赛璐璐渲染链（参考 `V-Sekai/godot-vrm` 的 Godot-MToon-Shader）
+
+VRoid / VRM 的 `VRM/MToon` 就是二游角色的行业标准材质：分段漫反射 + `_ShadeColor`、
+`_ShadeShift` / `_ShadeToony`、`_SphereAdd` 球面 matcap 边缘光、头发高光与
+`_OutlineWidth` / `_OutlineColor` 反面描边。Godot 的 `GLTFDocument` 不认 `VRM` 扩展，
+所以不能靠导入器「自动」拿到这套效果，必须自己接：
+
+1. `buildWalker()` 从 `extensions.VRM.materialProperties` 抽出 17 组参数
+   （`sh / ss / st / sg / ii / ow / oc / co / am / ds / rim / spe / hair / eye`），
+   连同 `wb_materials` 材质名表写进 `asset.extras`；`textureProperties._SphereAdd`
+   的槽位就是 glTF textures 下标，`Matcap_Rim`(脸/衣) / `Matcap_RimHair`(发) 与
+   头发 `_spe` 图一并保留。
+2. `_apply_mtoon(state, sc)` 用 `GLTFState.get_json()` 读回 extras，
+   `get_images()` + `json.textures[i].source` 取回 matcap/高光贴图；遍历
+   `find_children("*", "MeshInstance3D")` 的 67 个表面，按 `resource_name` 找到参数，
+   把 `StandardMaterial3D` 换成自定义 `spatial` shader。四种 `render_mode` 变体
+   （`cull_back` / `cull_disabled` / `blend_mix` × cull）对应 MToon 的
+   `_BlendMode` 与 `doubleSided`；MASK 材质在 fragment 里 `discard` 做 alpha 裁切。
+3. shader 里用 `INV_VIEW_MATRIX` 把 `NORMAL` / `VIEW` 还原到世界空间，按 `SUN_DIR`
+   算 `lam = dot(N,L)*0.5+0.5`，`s = clamp(lam*grade + shift + 0.5, 0, 1)`，
+   再 `floor(s*3 + 0.15)/2` 量化成 3 段赛璐璐明度；`shadeColor` 向白混 0.72、
+   叠 `0.08 + indirect*0.8` 环境项与 1.18 曝光，避免暗面被压死（脸/眼材质把
+   最低明度钳到 0.62，保持二游脸部的平亮）。matcap 用视空间法线作球面 UV，
+   乘 `(1 - dot(N,V))^3` 的 fresnel；头发额外叠 Blinn-Phong 窄高光 × `_spe` 图。
+4. 描边用**反面外扩**：`inst.duplicate(0)` 复制 `MeshInstance3D` 与
+   `mesh.duplicate()`，保留相对 `skeleton` NodePath，逐表面挂
+   `render_mode unshaded, cull_front` 的 shader，`vertex()` 里
+   `VERTEX += NORMAL * u_width`（蒙皮由 Godot 自动注入，见自检 `skinned=3`）。
+   `_sync_outline_width()` 每帧按 `dist` 刷新宽度，实现 MToon 的
+   `_OutlineWidthMode=ScreenCoordinates`，镜头拉远时描边仍是近似像素宽。
+
+`--wb-toon` 自检打印实际生效数量，不是靠肉眼看画面：
+
+```
+[megastructure-toon] surfaces=67 outlines=3 skinned=3 params=17 shaders=4 bands=3
+[megastructure-toon-check] surfaces=67 outlines=3 skinned=3 params=17 shaders=4 outline_mats=67
+```
+
+`skinned=3` 是硬校验：描边副本必须仍挂在 `Skeleton3D` 上且 `ArrayMesh` 带
+`ARRAY_FORMAT_BONES`，否则会退化成绑定姿态的静态鬼影。调试期踩过的两个坑：
+Godot shader 语言不支持 `uniform float a, b, c;` 逗号声明（拆成单条），
+`const X := \` 单独一行接字符串也不合法（要用 `+ "..."` 续行）。
+
+同机位角色变化像素（旧 unlit 平涂 → 本版 MToon，x 520…760 / y 250…560）
+2,716 个像素、平均亮度 135.1 → 115.1；明度直方图从
+`117,825,517,144,32,46,89,946` 变成 `374,898,442,134,39,19,38,772`：
+暗面/描边像素与中间调赛璐璐色阶都明显增多，紧裁剪区域量化色数 100 → 131，
+即三段明度与描边真的落到了像素上，而不是简单调亮/调暗。
 
 ### 运行时加载 + 动画状态机
 
@@ -268,7 +322,7 @@ VRMA 是 VRM 1.0 归一化人形骨架的动画，通道值是**归一化 T-pose
 
 ```
 [megastructure-anim] tree ready states=["idle", "walk", "run"] xfade=0.22
-[megastructure-char] loaded bytes=6933788 bones=148 clips=["idle", "run", "walk"]
+[megastructure-char] loaded bytes=7179024 bones=148 clips=["idle", "run", "walk"]
 [megastructure-anim] idle -> walk speed=1.60
 [megastructure-anim] walk -> run speed=2.90
 [megastructure-anim] run -> idle speed=0.00
@@ -287,7 +341,7 @@ VRMA 是 VRM 1.0 归一化人形骨架的动画，通道值是**归一化 T-pose
 `shots-vrma-base` `10.783` / `shots-vrma-left` `12.277` / `shots-vrma-look` `37.624`
 全 `verdict: ok`，`--wb-collide` 逐字不变（`inside=0 past_wall=0`），
 `--main-pack` pck 渲 24 帧 `10.410 / ok`、无 shader 编译报错、只一次冷启动 swap，
-日志两次都出现 `[megastructure-char] loaded bytes=6933788 bones=148 clips=["idle", "run", "walk"]`。
+日志两次都出现 `[megastructure-char] loaded bytes=7179024 bones=148 clips=["idle", "run", "walk"]`。
 
 ## 第三人称漫游（默认）
 
@@ -473,7 +527,21 @@ node scripts/godot-shot.mjs --project three/megastructure/native --frames 32 --f
 node scripts/png-pixels.mjs /root/workspace/shots-vrma-base
 node scripts/png-pixels.mjs /root/workspace/shots-vrma-left
 node scripts/png-pixels.mjs /root/workspace/shots-vrma-look
-# 应打印：[megastructure-char] loaded bytes=6933788 bones=148 clips=["idle", "run", "walk"]
+# 应打印：[megastructure-char] loaded bytes=7179024 bones=148 clips=["idle", "run", "walk"]
+
+# MToon 赛璐璐渲染链验收（本版）
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-toon-base --godot-args '--wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-toon-left --godot-args '--wb-stick=left --wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-toon-look --godot-args '--wb-stick=look --wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-toon-anim --godot-args '--wb-anim --wb-toon'
+node scripts/png-pixels.mjs /root/workspace/shots-toon-base
+# 应打印：[megastructure-toon] surfaces=67 outlines=3 skinned=3 params=17 shaders=4 bands=3
+# 应打印：[megastructure-toon-check] surfaces=67 outlines=3 skinned=3 params=17 shaders=4 outline_mats=67
+# 四套 diff 2.807 / 12.448 / 34.347 / 9.829 全 verdict ok；pck 渲 26 帧 9.903 / ok
 
 # 立面阴影烘焙 + 近场 CSM 验收：同上三套
 node scripts/godot-shot.mjs --project three/megastructure/native --frames 32 --fps 4 \
@@ -702,14 +770,14 @@ A/B 拆开看：`shadow=1.0` 关掉立面图只留 CSM 收窄时色数 270、std
 f120 429→481）。高度雾仍保持 `fog_height=8` / `fog_height_density=0.0022`：
 试过抬到 14 / 26，画面指标几乎不变，就没有引入无谓的参数改动。
 
-`native.pck` 46768B、md5 `33e3e23d1f1c01e6115fa8c916dc840d`（含修好冷启动的 `boot.gdc`
+`native.pck` 52320B、md5 `6d1234798c638aa22c29947b77ab3431`（含修好冷启动的 `boot.gdc`
 与 MMO 操控 + 自动漫游 + 碰撞 + 混凝土纹理 + 光照图烘焙 + 立面阴影烘焙 +
-近场 CSM + CC0 二游 VRM 角色加载 + AnimationTree 动画状态机 + 程序化人形回落版内置脚本），
-与 `18082/megastructure/native.pck` 一致；
+近场 CSM + CC0 二游 VRM 角色加载 + MToon 赛璐璐渲染链 + AnimationTree 动画状态机 +
+程序化人形回落版内置脚本），与 `18082/megastructure/native.pck` 一致；
 `18082/megastructure/megastructure.gd` 与本地源码 md5
-`56747ed2734445b186b2f34e1e13b7c6` 一致；
-`18082/megastructure/walker.glb` 6,933,788B、md5
-`91a216eb48d75dbc760f469ea696988a`，与 `buildWalker()` 复现结果一致。
+`fa0bd95dd61b9e233d52512156e9a8c0` 一致；
+`18082/megastructure/walker.glb` 7,179,024B、md5
+`1d394f7fa7576a9462c54b3f02041e38`，与 `buildWalker()` 复现结果一致。
 `three-watch.mjs` 会在源码/导出变化后自动部署并 bump `__build`，所以这次角色改动
 在手机上也会热重载生效（纹理与两张光照图是运行时生成的，pck 体积变化只来自 GDScript 代码
 （含 shader 字符串与生成代码），不含任何贴图资源；`walker.glb` 由 `build.mjs`

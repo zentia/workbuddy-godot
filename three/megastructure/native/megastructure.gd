@@ -8,9 +8,10 @@ extends Node3D
   电影分镜可切换。
 
 纯 GDScript 生成，无外部资源：一个 MultiMesh 承载全部混凝土体块/窗格/柱列，
-另一组承载云板与巨环；角色运行时 HTTP 拉部署目录的 CC0 二游 VRM/VRMA 合成 GLB，
-用 AnimationTree 状态机按实测速度切 idle/walk/run 并匹配步频，离线回落原语关节层级
-（含软接触阴影）；全屏 canvas shader 做体积光晕、暗角、颗粒与淡入淡出。
+另一组承载云板与巨环；角色运行时 HTTP 拉部署目录的 CC0 二游 VRM/VRMA/MToon 合成 GLB，用 AnimationTree
+状态机按实测速度切 idle/walk/run 并匹配步频，按 VRM/MToon 参数重建三段赛璐璐漫反射、
+matcap 边缘光、头发高光与反面外扩描边，离线回落原语关节层级（含软接触阴影）；
+全屏 canvas shader 做体积光晕、暗角、颗粒与淡入淡出。
 复用 walking-block 原生版的 _emit/_mat/POST_GLSL 与电影分镜骨架。
 """
 
@@ -111,6 +112,9 @@ var stick_vp: Vector2 = Vector2.ZERO
 var look_auto: float = 0.0        # 自检：模拟右侧持续拖动的像素/秒
 var anim_stage: int = 0           # 自检：按阶段驱动输入链路，验收动画状态机转移
 var anim_frames: int = 0
+var toon_check: bool = false       # 自检：打印 MToon 渲染链实际生效的表面/描边数
+var toon_reported: bool = false
+var toon_frames: int = 0          # frame 每秒会被 fps 统计清零，自检用自己的计数
 var blockers: Array = []          # 贴地实心体的 x/z 矩形，挡住小人别穿墙
 var frame: int = 0
 var fps_t0: int = 0
@@ -548,6 +552,190 @@ func _figure() -> void:
 	_part(car, box, _char_mat(Color(0.055, 0.062, 0.070)), Vector3(0, 0.75, 0), Vector3(4.2, 1.5, 1.9))
 	_load_character()
 
+# ------------------------------------------------- 二游角色的 MToon 风格渲染链
+# VRM/MToon 是 VRoid / 二游角色的行业材质：分段漫反射 + shade 色 + 球面 matcap
+# 边缘光 + 头发高光 + 反面外扩描边。GLTFDocument 不认 VRM 扩展，staging 把 17 组
+# MToon 参数写进 GLB 的 asset.extras.wb_mtoon，这里按材质名把 StandardMaterial3D
+# 换成自定义 spatial shader，并复制一份反面外扩的描边 pass（蒙皮由引擎自动注入）。
+const MTOON_GLSL := "uniform sampler2D u_albedo : source_color, filter_linear_mipmap, repeat_enable;\n" \
+	+ "uniform sampler2D u_matcap : source_color, filter_linear, repeat_disable;\n" \
+	+ "uniform sampler2D u_spe : source_color, filter_linear, repeat_enable;\n" \
+	+ "uniform vec4 u_color : source_color;\n" \
+	+ "uniform vec3 u_shade : source_color;\n" \
+	+ "uniform vec3 u_sun;\n" \
+	+ "uniform float u_shift;\n" \
+	+ "uniform float u_toony;\n" \
+	+ "uniform float u_grade;\n" \
+	+ "uniform float u_indirect;\n" \
+	+ "uniform float u_cutoff;\n" \
+	+ "uniform float u_alpha_mode;\n" \
+	+ "uniform float u_bands;\n" \
+	+ "uniform float u_rim_pow;\n" \
+	+ "uniform float u_rim_gain;\n" \
+	+ "uniform float u_has_matcap;\n" \
+	+ "uniform float u_has_spe;\n" \
+	+ "uniform float u_hair;\n" \
+	+ "uniform float u_eye;\n" \
+	+ "uniform float u_spec_gain;\n" \
+	+ "void fragment() {\n" \
+	+ "  vec4 base = texture(u_albedo, UV) * u_color;\n" \
+	+ "  float a = base.a;\n" \
+	+ "  if (u_alpha_mode > 1.5) { if (a < 0.01) discard; }\n" \
+	+ "  else if (u_alpha_mode > 0.5) { if (a < u_cutoff) discard; a = 1.0; }\n" \
+	+ "  else { a = 1.0; }\n" \
+	+ "  vec3 Nw = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);\n" \
+	+ "  vec3 Vw = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);\n" \
+	+ "  vec3 L = normalize(u_sun);\n" \
+	+ "  float lam = dot(Nw, L) * 0.5 + 0.5;\n" \
+	+ "  float s = clamp((lam * u_grade + u_shift + 0.5) / max(0.06, 1.0 - u_toony), 0.0, 1.0);\n" \
+	+ "  float q = clamp(floor(s * u_bands + 0.15) / max(1.0, u_bands - 1.0), 0.0, 1.0);\n" \
+	+ "  if (u_eye > 0.5) q = max(q, 0.62);\n" \
+	+ "  vec3 shadel = mix(vec3(1.0), u_shade, 0.72);\n" \
+	+ "  vec3 col = mix(base.rgb * shadel, base.rgb, q);\n" \
+	+ "  col += base.rgb * (0.08 + u_indirect * 0.8);\n" \
+	+ "  col *= 1.18;\n" \
+	+ "  float fres = pow(1.0 - clamp(dot(Nw, Vw), 0.0, 1.0), u_rim_pow);\n" \
+	+ "  vec2 mcuv = vec2(NORMAL.x, NORMAL.y) * 0.495 + 0.5;\n" \
+	+ "  col += texture(u_matcap, mcuv).rgb * fres * u_rim_gain * u_has_matcap;\n" \
+	+ "  if (u_hair > 0.5) {\n" \
+	+ "    vec3 H = normalize(L + Vw);\n" \
+	+ "    float sp = pow(max(dot(Nw, H), 0.0), 42.0);\n" \
+	+ "    col += vec3(1.0, 0.93, 0.84) * sp * texture(u_spe, UV).r * u_spec_gain * u_has_spe;\n" \
+	+ "  }\n" \
+	+ "  ALBEDO = col;\n" \
+	+ "  ALPHA = a;\n" \
+	+ "}\n"
+const MTOON_OUTLINE_GLSL := "shader_type spatial;\n" \
+	+ "render_mode unshaded, cull_front;\n" \
+	+ "uniform float u_width;\n" \
+	+ "uniform vec3 u_color : source_color;\n" \
+	+ "void vertex() { VERTEX += NORMAL * u_width; }\n" \
+	+ "void fragment() { ALBEDO = u_color; }\n"
+const TOON_BANDS := 3.0           # 三段赛璐璐明度
+const OUTLINE_GAIN := 0.12        # MToon _OutlineWidth → 世界单位，随跟距保持像素宽度
+var mtoon_shaders: Dictionary = {}
+var mtoon_outline_mats: Array = []   # [{mat, ow}]，每帧按跟距刷新描边宽度
+var mtoon_stats := {"surfaces": 0, "outlines": 0, "params": 0}
+
+func _flat_tex(c: Color) -> ImageTexture:
+	var im := Image.create(1, 1, false, Image.FORMAT_RGBA8)
+	im.fill(c)
+	return ImageTexture.create_from_image(im)
+
+func _mtoon_shader(mode: int) -> Shader:
+	if mtoon_shaders.has(mode):
+		return mtoon_shaders[mode]
+	var rm := "cull_back"
+	if mode == 1: rm = "cull_disabled"
+	elif mode == 2: rm = "blend_mix, depth_draw_never, cull_back"
+	elif mode == 3: rm = "blend_mix, depth_draw_never, cull_disabled"
+	var s := Shader.new()
+	s.code = "shader_type spatial;\nrender_mode unshaded, " + rm + ";\n" + MTOON_GLSL
+	mtoon_shaders[mode] = s
+	return s
+
+func _apply_mtoon(state: GLTFState, sc: Node3D) -> void:
+	var j: Dictionary = state.get_json()
+	var ex: Dictionary = j.get("asset", {}).get("extras", {})
+	var table: Array = ex.get("wb_mtoon", [])
+	var names: Array = ex.get("wb_materials", [])
+	if table.is_empty() or names.is_empty():
+		print("[megastructure-toon] no MToon extras, keep glTF materials")
+		return
+	var byname := {}
+	for i in range(min(table.size(), names.size())):
+		byname[names[i]] = table[i]
+	var imgs: Array = state.get_images()
+	var texs: Array = j.get("textures", [])
+	var black := _flat_tex(Color(0, 0, 0, 1))
+	var outline_sh := Shader.new()
+	outline_sh.code = MTOON_OUTLINE_GLSL
+	var count := 0
+	var outlines := 0
+	for mi in sc.find_children("*", "MeshInstance3D", true, false):
+		var inst := mi as MeshInstance3D
+		var mesh: Mesh = inst.mesh
+		if mesh == null:
+			continue
+		var surf_p: Array = []
+		for s in range(mesh.get_surface_count()):
+			var src := mesh.surface_get_material(s) as StandardMaterial3D
+			if src == null: continue
+			var p: Dictionary = byname.get(src.resource_name, {})
+			if p.is_empty(): continue
+			surf_p.append(p)
+			var mode := 0
+			if p.am == 2:
+				mode = 3 if p.ds == 1 else 2
+			elif p.ds == 1:
+				mode = 1
+			var m := ShaderMaterial.new()
+			m.shader = _mtoon_shader(mode)
+			m.set_shader_parameter("u_albedo", src.albedo_texture if src.albedo_texture != null else black)
+			m.set_shader_parameter("u_color", src.albedo_color)
+			m.set_shader_parameter("u_shade", Vector3(p.sh[0], p.sh[1], p.sh[2]))
+			m.set_shader_parameter("u_sun", SUN_DIR)
+			m.set_shader_parameter("u_shift", p.ss)
+			m.set_shader_parameter("u_toony", p.st)
+			m.set_shader_parameter("u_grade", p.sg)
+			m.set_shader_parameter("u_indirect", p.ii)
+			m.set_shader_parameter("u_cutoff", p.co)
+			m.set_shader_parameter("u_alpha_mode", p.am)
+			m.set_shader_parameter("u_bands", TOON_BANDS)
+			m.set_shader_parameter("u_rim_pow", 3.0)
+			m.set_shader_parameter("u_rim_gain", 0.85)
+			m.set_shader_parameter("u_spec_gain", 0.65)
+			m.set_shader_parameter("u_hair", p.hair)
+			m.set_shader_parameter("u_eye", p.eye)
+			var rimtex: Texture2D = black
+			if p.rim >= 0 and p.rim < texs.size():
+				var ii: int = texs[p.rim].source
+				if ii < imgs.size(): rimtex = imgs[ii]
+			var spetex: Texture2D = black
+			if p.spe >= 0 and p.spe < texs.size():
+				var si: int = texs[p.spe].source
+				if si < imgs.size(): spetex = imgs[si]
+			m.set_shader_parameter("u_matcap", rimtex)
+			m.set_shader_parameter("u_spe", spetex)
+			m.set_shader_parameter("u_has_matcap", 1.0 if p.rim >= 0 else 0.0)
+			m.set_shader_parameter("u_has_spe", 1.0 if p.spe >= 0 else 0.0)
+			mesh.surface_set_material(s, m)
+			count += 1
+		if surf_p.is_empty():
+			continue
+		# 反面外扩描边：复制 MeshInstance3D 与 ArrayMesh，保留相对 skeleton 路径，
+		# 逐表面用同一个 cull_front shader，宽度/颜色取该表面材质的 MToon 参数。
+		var dup := inst.duplicate(0) as MeshInstance3D
+		dup.name = inst.name + "_Outline"
+		dup.mesh = mesh.duplicate() as Mesh
+		dup.skeleton = inst.skeleton
+		inst.get_parent().add_child(dup)
+		for s in range(dup.mesh.get_surface_count()):
+			var p2: Dictionary = surf_p[mini(s, surf_p.size() - 1)]
+			var om := ShaderMaterial.new()
+			om.shader = outline_sh
+			om.set_shader_parameter("u_color", Vector3(p2.oc[0], p2.oc[1], p2.oc[2]))
+			om.set_shader_parameter("u_width", p2.ow * OUTLINE_GAIN)
+			dup.mesh.surface_set_material(s, om)
+			mtoon_outline_mats.append({"mat": om, "ow": p2.ow})
+		outlines += 1
+	# 描边 pass 必须仍挂在骨架上、且 ArrayMesh 带骨骼权重，否则会退化成绑定姿态的鬼影。
+	var skinned := 0
+	for mi in sc.find_children("*_Outline", "MeshInstance3D", true, false):
+		var o := mi as MeshInstance3D
+		if o.get_node_or_null(o.skeleton) is Skeleton3D and o.mesh.get_surface_count() > 0:
+			if o.mesh.surface_get_format(0) & Mesh.ARRAY_FORMAT_BONES:
+				skinned += 1
+	mtoon_stats = {"surfaces": count, "outlines": outlines, "params": table.size(), "skinned": skinned}
+	print("[megastructure-toon] surfaces=%d outlines=%d skinned=%d params=%d shaders=%d bands=%.0f" % [
+		count, outlines, skinned, table.size(), mtoon_shaders.size(), TOON_BANDS])
+
+func _sync_outline_width() -> void:
+	# MToon 的 _OutlineWidthMode=ScreenCoordinates：跟距变化时描边保持近似像素宽度。
+	var w := OUTLINE_GAIN * (0.35 + 0.065 * dist)
+	for e in mtoon_outline_mats:
+		(e.mat as ShaderMaterial).set_shader_parameter("u_width", e.ow * w)
+
 # 现成人物 GLB 异步加载：成功就替换程序化身体，失败/离线保留程序化人形。
 func _load_character() -> void:
 	var req := HTTPRequest.new()
@@ -572,6 +760,7 @@ func _on_character(result: int, code: int, _headers: PackedStringArray, body: Pa
 	var sc: Node3D = doc.generate_scene(state)
 	if sc == null or figure_root == null or not is_instance_valid(figure_root):
 		return
+	_apply_mtoon(state, sc)
 	sc.scale = Vector3.ONE * CHAR_SCALE
 	sc.rotation.y = CHAR_FACING
 	figure_root.add_child(sc)
@@ -1375,6 +1564,10 @@ func _selfcheck_stick() -> void:
 			_selfcheck_collide()
 		elif a == "--wb-anim":
 			anim_stage = 1
+		elif a == "--wb-toon":
+			# 渲染链自检：GLB 到位后打印实际替换的 shader 表面数/描边数，
+			# 而不是只靠肉眼看画面；0 说明 MToon 表没读到或材质名没对上。
+			toon_check = true
 
 # 动画状态机自检：不直接改 char_state，而是按阶段走完整输入链路，让实测速度自己驱动
 # 状态转移。预期日志依次出现 idle->walk(1.60) / walk->run(2.90) / run->idle(0.00)。
@@ -1434,9 +1627,17 @@ func _process(delta: float) -> void:
 	_step_player(delta)
 	_apply_camera()
 	_pose_figure()
+	_sync_outline_width()
 	_pose_clouds()
 	_update_halos()
 	frame += 1
+	if toon_check:
+		toon_frames += 1
+	if toon_check and not toon_reported and toon_frames >= 12:
+		toon_reported = true
+		print("[megastructure-toon-check] surfaces=%d outlines=%d skinned=%d params=%d shaders=%d outline_mats=%d" % [
+			mtoon_stats.surfaces, mtoon_stats.outlines, mtoon_stats.skinned,
+			mtoon_stats.params, mtoon_shaders.size(), mtoon_outline_mats.size()])
 	var now := Time.get_ticks_msec()
 	if now - fps_t0 >= 1000:
 		fps = float(frame) * 1000.0 / float(now - fps_t0)

@@ -17,9 +17,14 @@
  *    · 旋转四元数 180° Y 翻转 (x,y,z,w)→(−x,y,−z,w)
  *    · hips 位移翻 x/z、y 不变，整体乘 humanoidY / restHipsPosition.y
  *    · 通道目标按 VRMC_vrm_animation.humanoid.humanBones 映射到 VRM 的 humanoid 节点
- *  表情/视线通道、VRM 扩展、法线/高光/matcap/缩略图、41 组 morph target 全部丢掉，
- *  只留 basecolor（KHR_materials_unlit 保留，赛璐璐平涂）。15MB → 约 7MB 单文件 GLB，
- *  内含 idle / walk / run 三段动画，交给 Godot 的 GLTFDocument 运行时解析。
+ *  表情/视线通道、VRM 扩展、法线/缩略图、41 组 morph target 全部丢掉，但**保留
+ *  VRM/MToon 的完整材质参数**（_ShadeColor / _ShadeShift / _ShadeToony /
+ *  _OutlineWidth / _OutlineColor / _IndirectLightIntensity / _BlendMode …），以及
+ *  MToon 的 matcap 边缘光与头发高光贴图，写进 asset.extras.wb_mtoon 与额外贴图槽。
+ *  这些正是二游角色的赛璐璐渲染链路，不能像早先那样退化成 KHR_materials_unlit 平涂。
+ *  megastructure.gd 运行时读这份表，把 GLTFDocument 生成的 StandardMaterial3D
+ *  换成 MToon 风格 spatial shader + 反面外扩描边 pass。15MB → 约 7MB 单文件 GLB，
+ *  内含 idle / walk / run 三段动画。
  *
  *  pck 仍然只有 GDScript；这份 GLB 由 three/megastructure/build.mjs 部署到游戏目录，
  *  megastructure.gd 用 HTTPRequest + GLTFDocument 加载并按实测速度跑动画状态机，
@@ -29,7 +34,6 @@ import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { decodePng } from './png-pixels.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DL = path.join(ROOT, 'dl/megastructure');
@@ -239,43 +243,12 @@ export function buildWalker(vrmBuf, clips) {
         return o;
     });
 
-    // 2) 材质只留 basecolor：丢掉法线/发光/matcap/缩略图，KHR_materials_unlit 保留（赛璐璐平涂）
-    const outMat = j.materials.map(m => {
-        const out = { name: m.name, pbrMetallicRoughness: { ...(m.pbrMetallicRoughness || {}) } };
-        delete out.pbrMetallicRoughness.metallicRoughnessTexture;
-        out.pbrMetallicRoughness.metallicFactor = 0.0;
-        out.pbrMetallicRoughness.roughnessFactor = 0.9;
-        if (m.doubleSided !== undefined) out.doubleSided = m.doubleSided;
-        if (m.alphaMode !== undefined) out.alphaMode = m.alphaMode;
-        if (m.alphaCutoff !== undefined) out.alphaCutoff = m.alphaCutoff;
-        if (m.extensions && m.extensions.KHR_materials_unlit) out.extensions = { KHR_materials_unlit: {} };
-        return out;
-    });
-    // 二游平涂贴图里的制服/裤/鞋本来就偏暗，KHR_materials_unlit 又让它们完全不吃
-    // 场景光。按各张 basecolor 的平均亮度给 baseColorFactor 补一点曝光（略偏暖），
-    // 脸/发/眼球这些本来就亮的贴图保持 1.0，人物在暗青巨构前才读得出全身剪影。
-    const texMean = new Map();
-    function imageMean(imgIdx) {
-        if (texMean.has(imgIdx)) return texMean.get(imgIdx);
-        const bv = j.bufferViews[j.images[imgIdx].bufferView];
-        const bytes = g.bin.subarray(bv.byteOffset || 0, (bv.byteOffset || 0) + bv.byteLength);
-        let m = 128;
-        try {
-            const p = decodePng(bytes);
-            let s = 0, n = 0;
-            for (let i = 0; i < p.data.length; i += p.channels) { s += (p.data[i] + p.data[i + 1] + p.data[i + 2]) / 3; n++; }
-            m = s / n;
-        } catch {}
-        texMean.set(imgIdx, m);
-        return m;
-    }
-    for (const m of outMat) {
-        const bt = m.pbrMetallicRoughness.baseColorTexture;
-        if (!bt) continue;
-        const mean = imageMean(j.textures[bt.index].source);
-        const k = mean < 100 ? 1.55 : (mean < 170 ? 1.18 : 1.0);
-        m.pbrMetallicRoughness.baseColorFactor = [k, k * 0.98, k * 0.95, 1];
-    }
+    // 2) 材质：basecolor + MToon 附加贴图（matcap 边缘光、头发高光、脸部描边宽度）。
+    //    早先这里写 KHR_materials_unlit 并按贴图均值改 baseColorFactor，等于把
+    //    VRM/MToon 的赛璐璐光照整条丢掉，还把眼线/睫毛的深红 baseColorFactor 冲掉：
+    //    人物变成一张不吃光的亮纸片，正是「原生二游渲染链路」缺失的地方。
+    //    现在保留原始 baseColorFactor，材质走标准 PBR 描述，GLTFDocument 会生成
+    //    StandardMaterial3D；megastructure.gd 运行时按 wb_mtoon 换成 MToon 风格 shader。
     const texMap = new Map(), imgMap = new Map();
     const outTex = [], outImg = [];
     function keepTex(i) {
@@ -290,9 +263,54 @@ export function buildWalker(vrmBuf, clips) {
         t.source = imgMap.get(ii);
         return texMap.set(i, outTex.push(t) - 1).get(i);
     }
-    for (const m of outMat) if (m.pbrMetallicRoughness.baseColorTexture)
-        m.pbrMetallicRoughness.baseColorTexture = { ...m.pbrMetallicRoughness.baseColorTexture,
-            index: keepTex(m.pbrMetallicRoughness.baseColorTexture.index) };
+    const outMat = j.materials.map(m => {
+        const out = { name: m.name, pbrMetallicRoughness: { ...(m.pbrMetallicRoughness || {}) } };
+        delete out.pbrMetallicRoughness.metallicRoughnessTexture;
+        out.pbrMetallicRoughness.metallicFactor = 0.0;
+        out.pbrMetallicRoughness.roughnessFactor = 0.9;
+        if (m.doubleSided !== undefined) out.doubleSided = m.doubleSided;
+        if (m.alphaMode !== undefined) out.alphaMode = m.alphaMode;
+        if (m.alphaCutoff !== undefined) out.alphaCutoff = m.alphaCutoff;
+        if (out.pbrMetallicRoughness.baseColorTexture)
+            out.pbrMetallicRoughness.baseColorTexture = { ...out.pbrMetallicRoughness.baseColorTexture,
+                index: keepTex(out.pbrMetallicRoughness.baseColorTexture.index) };
+        return out;
+    });
+
+    // VRM 0.x materialProperties 与 glTF materials 同序；textureProperties 的槽位
+    // 就是 glTF textures 下标。_SphereAdd=Matcap_Rim / Matcap_RimHair 是 MToon 的
+    // 球面加法边缘光，头发另有 _spe 高光图、脸有 _out 描边宽度图。
+    const mp = j.extensions.VRM.materialProperties;
+    const rimOf = new Map(), speOf = new Map();
+    for (let mi = 0; mi < mp.length; mi++) {
+        const sphere = (mp[mi].textureProperties || {})._SphereAdd;
+        if (sphere !== undefined && /^Matcap_/.test(j.images[j.textures[sphere].source].name))
+            rimOf.set(mi, keepTex(sphere));
+        if (/HAIR/.test(j.materials[mi].name)) {
+            const spe = j.textures.findIndex(t => j.images[t.source].name.endsWith('_spe'));
+            if (spe >= 0) speOf.set(mi, keepTex(spe));
+        }
+    }
+    // 参数表写进 asset.extras：Godot 的 GLTFState.get_json() 能原样读出，
+    // get_images()/get_textures() 能按下面这些槽位取回贴图，不需要猜材质名。
+    const wb_mtoon = j.materials.map((m, mi) => {
+        const f = mp[mi].floatProperties || {}, v = mp[mi].vectorProperties || {};
+        return {
+            n: m.name,
+            sh: (v._ShadeColor || [1, 1, 1, 1]).slice(0, 3),
+            ss: f._ShadeShift ?? -0.6, st: f._ShadeToony ?? 0,
+            sg: f._ShadingGradeRate ?? 1,
+            ii: f._IndirectLightIntensity ?? 0.1,
+            ow: f._OutlineWidth ?? 0, oc: (v._OutlineColor || [0, 0, 0, 1]).slice(0, 3),
+            co: f._Cutoff ?? 0.5,
+            am: m.alphaMode === 'BLEND' ? 2 : (m.alphaMode === 'MASK' ? 1 : 0),
+            ds: m.doubleSided ? 1 : 0,
+            rim: rimOf.has(mi) ? rimOf.get(mi) : -1,
+            spe: speOf.has(mi) ? speOf.get(mi) : -1,
+            hair: /HAIR/.test(m.name) ? 1 : 0,
+            eye: /EYE|FACE/.test(m.name) ? 1 : 0,
+        };
+    });
 
     // 3) 动画：VRMA 的 humanoid 通道按骨骼名重定向到 VRM 节点。
     //    VRMA 通道的值是「归一化 T-pose 骨架上节点的绝对局部旋转」，不能直接用：
@@ -388,12 +406,13 @@ export function buildWalker(vrmBuf, clips) {
     }
 
     const out = {
-        asset: { ...j.asset, generator: 'workbuddy-godot CC0 VRM+VRMA stage' },
+        asset: { ...j.asset, generator: 'workbuddy-godot CC0 VRM+VRMA+MToon stage',
+            extras: { wb_mtoon, wb_materials: outMat.map(m => m.name) } },
         scene: j.scene, scenes: j.scenes, nodes: outNodes,
         meshes: outMeshes, skins: outSkins, materials: outMat,
         textures: outTex, images: outImg, samplers: j.samplers,
         accessors: newAcc, bufferViews: newBVs, buffers: [{ byteLength: off }],
-        animations: outAnims, extensionsUsed: ['KHR_materials_unlit'],
+        animations: outAnims,
     };
     return writeGlb(out, Buffer.concat(chunks));
 }
