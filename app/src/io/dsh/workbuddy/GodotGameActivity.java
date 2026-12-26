@@ -63,6 +63,9 @@ public class GodotGameActivity extends GodotActivity {
     private static final String WB_FLOAT_Y = "wb_float_y";
     private static final String WB_FLOAT_W = "wb_float_w";
     private static final String WB_FLOAT_H = "wb_float_h";
+    // 与 MainActivity 共用同一份偏好：v1 的 0.44 屏宽让 Web UI 图标缩到 44%，
+    // 升级到 v2 的接近整屏竖屏尺寸后不再二次缩放图标。
+    private static final String WB_FLOAT_V = "wb_float_size_v";
 
     private static final int EDGE_L = 1, EDGE_T = 2, EDGE_R = 4, EDGE_B = 8;
     private static final int WB_TEXT_ZOOM = 130;
@@ -296,18 +299,18 @@ public class GodotGameActivity extends GodotActivity {
     private void addOverlay() {
         final float d = density;
         FrameLayout content = content();
-        final int size = (int) (52 * d);
+        final int size = (int) (60 * d);
         int mw = getResources().getDisplayMetrics().widthPixels;
         int mh = getResources().getDisplayMetrics().heightPixels;
 
         fab = new TextView(this);
         fab.setText("☰");
         fab.setTextColor(Color.WHITE);
-        fab.setTextSize(18);
+        fab.setTextSize(22);
         fab.setGravity(Gravity.CENTER);
         GradientDrawable circle = new GradientDrawable();
         circle.setColor(0x884C8DFF);
-        circle.setCornerRadius(26 * d);
+        circle.setCornerRadius(30 * d);
         fab.setBackground(circle);
         fab.setAlpha(0.6f);
         int defX = mw - size - (int) (20 * d);
@@ -357,8 +360,8 @@ public class GodotGameActivity extends GodotActivity {
         panel = buildPanel();
         // 按钮变多后给面板一个有界高度，内部滚动，横屏也不会顶出屏幕。
         FrameLayout.LayoutParams pp = new FrameLayout.LayoutParams(
-                (int) (220 * d),
-                (int) Math.min(340 * d, getResources().getDisplayMetrics().heightPixels * 0.8f),
+                (int) (240 * d),
+                (int) Math.min(400 * d, getResources().getDisplayMetrics().heightPixels * 0.85f),
                 Gravity.TOP | Gravity.START);
         content.addView(panel, pp);
         panel.setVisibility(View.GONE);
@@ -517,13 +520,13 @@ public class GodotGameActivity extends GodotActivity {
         TextView t = new TextView(this);
         t.setText(label);
         t.setTextColor(Color.WHITE);
-        t.setTextSize(14);
+        t.setTextSize(15);
         t.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(0xFF2A3A5C);
         bg.setCornerRadius(12 * d);
         t.setBackground(bg);
-        int vpad = (int) (10 * d);
+        int vpad = (int) (14 * d);
         t.setPadding(0, vpad, 0, vpad);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, -2);
         lp.topMargin = (int) (8 * d);
@@ -544,8 +547,8 @@ public class GodotGameActivity extends GodotActivity {
         int mw = getResources().getDisplayMetrics().widthPixels;
         int mh = getResources().getDisplayMetrics().heightPixels;
         pp.leftMargin = Math.max(0, Math.min(mw - pp.width, fp.leftMargin + fab.getWidth() - pp.width));
-        pp.topMargin = Math.min(Math.max(0, mh - (int) (200 * density)),
-                fp.topMargin + fab.getHeight() + (int) (8 * density));
+        pp.topMargin = Math.max(0, Math.min(mh - pp.height,
+                fp.topMargin + fab.getHeight() + (int) (8 * density)));
         panel.setLayoutParams(pp);
         panel.setVisibility(View.VISIBLE);
         raiseChrome();
@@ -559,12 +562,19 @@ public class GodotGameActivity extends GodotActivity {
         float d = density;
         int mw = getResources().getDisplayMetrics().widthPixels;
         int mh = getResources().getDisplayMetrics().heightPixels;
-        wbBarH = (int) (36 * d);
+        wbBarH = (int) (48 * d);
         android.content.SharedPreferences p = getSharedPreferences(FAB_PREFS, MODE_PRIVATE);
-        wbW = p.getInt(WB_FLOAT_W, (int) (mw * 0.44f));
-        wbH = p.getInt(WB_FLOAT_H, (int) (mh * 0.82f));
-        wbX = p.getInt(WB_FLOAT_X, (int) (mw * 0.53f));
-        wbY = p.getInt(WB_FLOAT_Y, (int) (mh * 0.08f));
+        final int defW = mw - (int) (24 * d);
+        final int defH = mh - (int) (24 * d);
+        if (p.getInt(WB_FLOAT_V, 1) < 2) {
+            p.edit().putInt(WB_FLOAT_W, defW).putInt(WB_FLOAT_H, defH)
+                    .putInt(WB_FLOAT_X, (int) (12 * d)).putInt(WB_FLOAT_Y, (int) (12 * d))
+                    .putInt(WB_FLOAT_V, 2).apply();
+        }
+        wbW = p.getInt(WB_FLOAT_W, defW);
+        wbH = p.getInt(WB_FLOAT_H, defH);
+        wbX = p.getInt(WB_FLOAT_X, (int) (12 * d));
+        wbY = p.getInt(WB_FLOAT_Y, (int) (12 * d));
 
         wbBox = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable();
@@ -615,7 +625,7 @@ public class GodotGameActivity extends GodotActivity {
         wbTitle = new TextView(this);
         wbTitle.setText("AI 助手");
         wbTitle.setTextColor(Color.WHITE);
-        wbTitle.setTextSize(13);
+        wbTitle.setTextSize(15);
         wbTitle.setGravity(Gravity.CENTER_VERTICAL);
         wbTitle.setPadding((int) (12 * d), 0, 0, 0);
         wbBar.addView(wbTitle, new LinearLayout.LayoutParams(0, -1, 1));
@@ -730,7 +740,7 @@ public class GodotGameActivity extends GodotActivity {
     }
 
     private LinearLayout.LayoutParams buttonParams(float d) {
-        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams((int) (44 * d), (int) (30 * d));
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams((int) (52 * d), (int) (40 * d));
         p.gravity = Gravity.CENTER_VERTICAL;
         p.rightMargin = (int) (6 * d);
         return p;
@@ -740,7 +750,7 @@ public class GodotGameActivity extends GodotActivity {
         TextView t = new TextView(this);
         t.setText(text);
         t.setTextColor(text.equals("✕") ? Color.WHITE : 0xFFC9D7F0);
-        t.setTextSize(15);
+        t.setTextSize(19);
         t.setGravity(Gravity.CENTER);
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(color);
@@ -754,7 +764,7 @@ public class GodotGameActivity extends GodotActivity {
 
     private void addResizeHandles(FrameLayout box, float d) {
         final int strip = (int) (8 * d);
-        final int buttons = (int) (104 * d);
+        final int buttons = (int) (124 * d);
         FrameLayout.LayoutParams top = new FrameLayout.LayoutParams(-1, strip, Gravity.TOP);
         top.rightMargin = buttons;
         addResizeHandle(box, EDGE_T, top);
@@ -896,7 +906,7 @@ public class GodotGameActivity extends GodotActivity {
             }
         });
         hallWeb.setWebChromeClient(chromeClient());
-        int barH = (int) (40 * d);
+        int barH = (int) (48 * d);
         FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(-1, -1);
         wlp.topMargin = barH;
         hallBox.addView(hallWeb, wlp);
@@ -915,7 +925,7 @@ public class GodotGameActivity extends GodotActivity {
         TextView close = barButton("✕", 0xFFE05252, new Runnable() {
             @Override public void run() { closeHall(); }
         });
-        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams((int) (44 * d), (int) (30 * d));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams((int) (52 * d), (int) (40 * d));
         cp.gravity = Gravity.CENTER_VERTICAL;
         cp.rightMargin = (int) (8 * d);
         bar.addView(close, cp);

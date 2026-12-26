@@ -70,6 +70,9 @@ public class MainActivity extends Activity {
     private static final String WB_FLOAT_Y = "wb_float_y";
     private static final String WB_FLOAT_W = "wb_float_w";
     private static final String WB_FLOAT_H = "wb_float_h";
+    // 浮窗默认尺寸的版本：v1 的 0.44 屏宽会把 WebView 缩到 z≈0.44，Web UI 图标只有
+    // 正常大小的 44%，极难点；v2 起默认接近整屏竖屏。升级时一次性迁移旧偏好值。
+    private static final String WB_FLOAT_V = "wb_float_size_v";
     private FrameLayout wbFloat;
     private LinearLayout wbFloatBar;
     private TextView wbFloatTitle;
@@ -397,14 +400,23 @@ public class MainActivity extends Activity {
     /** AI 助手悬浮容器：标题栏拖动移窗、四边与右下角拖动缩放（Android 自由窗口式）、可收起/关闭。 */
     private FrameLayout createWorkbuddyFloat() {
         final float d = getResources().getDisplayMetrics().density;
-        wbFloatBarH = (int) (36 * d);
+        wbFloatBarH = (int) (48 * d);
         final int sw = getResources().getDisplayMetrics().widthPixels;
         final int sh = getResources().getDisplayMetrics().heightPixels;
         android.content.SharedPreferences p = getSharedPreferences(FAB_PREFS, MODE_PRIVATE);
-        wbFloatW = p.getInt(WB_FLOAT_W, (int) (sw * 0.44f));
-        wbFloatH = p.getInt(WB_FLOAT_H, (int) (sh * 0.82f));
-        wbFloatX = p.getInt(WB_FLOAT_X, (int) (sw * 0.53f));
-        wbFloatY = p.getInt(WB_FLOAT_Y, (int) (sh * 0.08f));
+        // 接近整屏：WebView 的布局视口放大 1/z 再缩回 z，z≈0.9 时 Web UI 图标按原尺寸
+        // 绘制，不再是被缩到 44% 的小点。用户之后手动四边拖缩放仍会照常持久化。
+        final int defW = sw - (int) (24 * d);
+        final int defH = sh - (int) (24 * d);
+        if (p.getInt(WB_FLOAT_V, 1) < 2) {
+            p.edit().putInt(WB_FLOAT_W, defW).putInt(WB_FLOAT_H, defH)
+                    .putInt(WB_FLOAT_X, (int) (12 * d)).putInt(WB_FLOAT_Y, (int) (12 * d))
+                    .putInt(WB_FLOAT_V, 2).apply();
+        }
+        wbFloatW = p.getInt(WB_FLOAT_W, defW);
+        wbFloatH = p.getInt(WB_FLOAT_H, defH);
+        wbFloatX = p.getInt(WB_FLOAT_X, (int) (12 * d));
+        wbFloatY = p.getInt(WB_FLOAT_Y, (int) (12 * d));
 
         FrameLayout box = new FrameLayout(this);
         GradientDrawable bg = new GradientDrawable();
@@ -426,7 +438,7 @@ public class MainActivity extends Activity {
         wbFloatTitle = new TextView(this);
         wbFloatTitle.setText("AI 助手");
         wbFloatTitle.setTextColor(Color.WHITE);
-        wbFloatTitle.setTextSize(13);
+        wbFloatTitle.setTextSize(15);
         wbFloatTitle.setGravity(Gravity.CENTER_VERTICAL);
         wbFloatTitle.setPadding((int) (12 * d), 0, 0, 0);
         wbFloatBar.addView(wbFloatTitle, new LinearLayout.LayoutParams(0, -1, 1));
@@ -456,7 +468,7 @@ public class MainActivity extends Activity {
         TextView min = new TextView(this);
         min.setText("—");
         min.setTextColor(0xFFC9D7F0);
-        min.setTextSize(16);
+        min.setTextSize(20);
         min.setGravity(Gravity.CENTER);
         GradientDrawable minBg = new GradientDrawable();
         minBg.setColor(0x33FFFFFF);
@@ -466,7 +478,7 @@ public class MainActivity extends Activity {
         min.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { wbFloatMin = !wbFloatMin; applyFloatLayout(); }
         });
-        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams((int) (44 * d), (int) (30 * d));
+        LinearLayout.LayoutParams mp = new LinearLayout.LayoutParams((int) (52 * d), (int) (40 * d));
         mp.gravity = Gravity.CENTER_VERTICAL;
         mp.rightMargin = (int) (6 * d);
         wbFloatBar.addView(min, mp);
@@ -475,7 +487,7 @@ public class MainActivity extends Activity {
         TextView close = new TextView(this);
         close.setText("✕");
         close.setTextColor(Color.WHITE);
-        close.setTextSize(15);
+        close.setTextSize(19);
         close.setGravity(Gravity.CENTER);
         GradientDrawable closeBg = new GradientDrawable();
         closeBg.setColor(0xFFE05252);
@@ -489,7 +501,7 @@ public class MainActivity extends Activity {
                 applyFloatLayout();
             }
         });
-        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams((int) (44 * d), (int) (30 * d));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams((int) (52 * d), (int) (40 * d));
         cp.gravity = Gravity.CENTER_VERTICAL;
         cp.rightMargin = (int) (8 * d);
         wbFloatBar.addView(close, cp);
@@ -501,7 +513,7 @@ public class MainActivity extends Activity {
     /** 四边拖动缩放：像 Android 自由窗口一样，拖动时被拖的边移动、对边锚定不动。 */
     private void addFloatResizeHandles(FrameLayout box, final float d) {
         final int strip = (int) (8 * d);
-        final int buttons = (int) (104 * d); // 标题栏右侧「收起/关闭」占的宽度
+        final int buttons = (int) (124 * d); // 标题栏右侧「收起/关闭」占的宽度（52+6+52+8dp + 余量）
 
         // 上边贴标题栏顶部（按钮是垂直居中的，顶部 8dp 是空白），避开右侧按钮区。
         FrameLayout.LayoutParams top = new FrameLayout.LayoutParams(-1, strip, Gravity.TOP);
@@ -669,15 +681,15 @@ public class MainActivity extends Activity {
         fab = new TextView(this);
         fab.setText("☰");
         fab.setTextColor(Color.WHITE);
-        fab.setTextSize(18);
+        fab.setTextSize(22);
         fab.setGravity(Gravity.CENTER);
         GradientDrawable circle = new GradientDrawable();
         circle.setColor(0x884C8DFF);
-        circle.setCornerRadius(26 * d);
+        circle.setCornerRadius(30 * d);
         fab.setBackground(circle);
         fab.setAlpha(0.45f);
         fab.setVisibility(View.GONE);
-        int size = (int) (52 * d);
+        int size = (int) (60 * d);
         FrameLayout.LayoutParams fp = new FrameLayout.LayoutParams(size, size, Gravity.TOP | Gravity.START);
         // 默认在右上方（避开底部输入框与顶部标题栏），位置可拖动并持久化。
         int mw = getResources().getDisplayMetrics().widthPixels;
@@ -764,7 +776,7 @@ public class MainActivity extends Activity {
         TextView panelClose = new TextView(this);
         panelClose.setText("✕");
         panelClose.setTextColor(Color.WHITE);
-        panelClose.setTextSize(15);
+        panelClose.setTextSize(19);
         panelClose.setGravity(Gravity.CENTER);
         GradientDrawable closeBg = new GradientDrawable();
         closeBg.setColor(0xFFE05252);
@@ -774,7 +786,7 @@ public class MainActivity extends Activity {
         panelClose.setOnClickListener(new View.OnClickListener() {
             @Override public void onClick(View v) { gamePanel.setVisibility(View.GONE); }
         });
-        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams((int) (44 * d), (int) (30 * d));
+        LinearLayout.LayoutParams cp = new LinearLayout.LayoutParams((int) (52 * d), (int) (40 * d));
         cp.gravity = Gravity.CENTER_VERTICAL;
         titleRow.addView(panelClose, cp);
 
@@ -899,10 +911,10 @@ public class MainActivity extends Activity {
         TextView t = new TextView(this);
         t.setText(label);
         t.setTextColor(accent ? Color.WHITE : 0xFFA9CCFF);
-        t.setTextSize(accent ? 13 : 12);
+        t.setTextSize(accent ? 15 : 14);
         if (accent) t.setTypeface(Typeface.DEFAULT_BOLD);
         t.setGravity(Gravity.CENTER);
-        t.setPadding((int) (6 * d), (int) (12 * d), (int) (6 * d), (int) (12 * d));
+        t.setPadding((int) (6 * d), (int) (16 * d), (int) (6 * d), (int) (16 * d));
         GradientDrawable bg = new GradientDrawable();
         bg.setColor(accent ? 0xFFD2763C : 0x333080FF);
         bg.setCornerRadius(10 * d);
