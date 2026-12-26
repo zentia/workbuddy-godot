@@ -4,9 +4,13 @@
  *    node scripts/stage-megastructure-walker.mjs [输出路径]
  *
  *  资产在部署时从上游取、不进仓库（dl/ 与 three/megastructure/walker.glb 均 gitignore）：
- *  - 模型 Sendagaya_Shino.vrm：VRoid Project / pixiv 官方样例「千驮谷筱」，VRM 0.x，
- *    内嵌 meta.licenseName=CC0；镜像 Chengyunlai/komorebi 带 provenance（源自
- *    madjin/vrm-samples 固定提交）。15,074,328B，1.645m 高、148 骨骼、17 张平涂贴图。
+ *  - 模型 pink_vtuber_vrm0.vrm：H0541yomi/pink-vtuber「Pink Claw-Clip Girl」VRM 0.x，
+ *    README 与内嵌 meta.licenseName 都是 CC0（明确 redistribute / no credit needed）。
+ *    VRoid Studio 建模 + Blender 收尾，樱粉半扎发 + 抓夹、青色眼睛、白色羽绒外套、
+ *    米色开衫、黑色短裙；26,310,724B，1.627m 高、63,498 tris、8 蒙皮 / 511 骨骼
+ *    （头发与裙摆弹簧骨链）、27 组 MToon 材质、83 组表情 / 1265 个 morph target。
+ *    相比之前 VRoid 2018 官方样例 Sendagaya_Shino（31k tris / 17 材质 / 校服平涂），
+ *    几何密度翻倍且是设计过的角色造型，不是默认预设。
  *  - 动画 idle-01 / walk / run-slow：VRMA 1.0，SanHsien/voxavatar 的
  *    public/assets/manifest.json 逐条标注 CC0 1.0（sashii「Sachi VRMA 1」、
  *    sashii 重定向自 JenJell 的 Josie 动作），sha256 与清单核对。
@@ -20,10 +24,11 @@
  *  表情/视线通道、VRM 扩展、法线/缩略图、41 组 morph target 全部丢掉，但**保留
  *  VRM/MToon 的完整材质参数**（_ShadeColor / _ShadeShift / _ShadeToony /
  *  _OutlineWidth / _OutlineColor / _IndirectLightIntensity / _BlendMode …），以及
- *  MToon 的 matcap 边缘光与头发高光贴图，写进 asset.extras.wb_mtoon 与额外贴图槽。
- *  这些正是二游角色的赛璐璐渲染链路，不能像早先那样退化成 KHR_materials_unlit 平涂。
+ *  MToon 的 _SphereAdd 球面边缘光与 _EmissionMap 头发高光贴图，写进
+ *  asset.extras.wb_mtoon 与额外贴图槽。这些正是二游角色的赛璐璐渲染链路，
+ *  不能像早先那样退化成 KHR_materials_unlit 平涂。
  *  megastructure.gd 运行时读这份表，把 GLTFDocument 生成的 StandardMaterial3D
- *  换成 MToon 风格 spatial shader + 反面外扩描边 pass。15MB → 约 7MB 单文件 GLB，
+ *  换成 MToon 风格 spatial shader + 反面外扩描边 pass。26MB → 约 10MB 单文件 GLB，
  *  内含 idle / walk / run 三段动画。
  *
  *  pck 仍然只有 GDScript；这份 GLB 由 three/megastructure/build.mjs 部署到游戏目录，
@@ -38,16 +43,17 @@ import { fileURLToPath } from 'node:url';
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const DL = path.join(ROOT, 'dl/megastructure');
 const DST = path.join(ROOT, 'three/megastructure/walker.glb');
-const VRM_FILE = path.join(DL, 'Sendagaya_Shino.vrm');
+const VRM_FILE = path.join(DL, 'pink_vtuber_vrm0.vrm');
 const ANIM_DIR = path.join(DL, 'anims');
 const CLIPS = [
     { name: 'idle', file: 'idle-01.vrma', repo: 'SanHsien/voxavatar', gitPath: 'public/assets/animations/idle-01.vrma', sha256: '5ed6c016df035b21daaefe64751e1356387c6a33693d31366b0912ac7566ea92' },
     { name: 'walk', file: 'walk.vrma', repo: 'SanHsien/voxavatar', gitPath: 'public/assets/animations/walk.vrma', sha256: '51c4158488a86a6bb99b978fb4d269e1798f9749bceaf0420473bae413fc3271' },
     { name: 'run', file: 'run-slow.vrma', repo: 'SanHsien/voxavatar', gitPath: 'public/assets/animations/run-slow.vrma', sha256: '54fff21bbbbbe6364dc812f39dd849eadb61de3888b556580143d386592d17e5' },
 ];
-const VRM_REPO = 'Chengyunlai/komorebi';
-const VRM_GIT_PATH = 'assets/avatars/sendagaya-shino/Sendagaya_Shino.vrm';
-const VRM_SIZE = 15074328;
+const VRM_REPO = 'H0541yomi/pink-vtuber';
+const VRM_GIT_PATH = 'out/pink_vtuber_vrm0.vrm';
+const VRM_SIZE = 26310724;
+const VRM_SHA256 = 'aa849a42442325b93c75878b91658b1e2ef41bcfe739fb1fae3e9b7d5216a808';
 
 function sha256(buf) { return crypto.createHash('sha256').update(buf).digest('hex'); }
 
@@ -72,11 +78,12 @@ async function fetchGithub(repo, gitPath) {
 /** 缺什么补什么，并核对 VRMA 的 CC0 清单 sha256。 */
 export async function ensureWalkerSources() {
     fs.mkdirSync(ANIM_DIR, { recursive: true });
-    if (!fs.existsSync(VRM_FILE) || fs.statSync(VRM_FILE).size !== VRM_SIZE) {
+    if (!fs.existsSync(VRM_FILE) || sha256(fs.readFileSync(VRM_FILE)) !== VRM_SHA256) {
         const b = await fetchGithub(VRM_REPO, VRM_GIT_PATH);
-        if (b.length !== VRM_SIZE) throw new Error('VRM 尺寸不符 ' + b.length);
+        if (b.length !== VRM_SIZE || sha256(b) !== VRM_SHA256)
+            throw new Error('VRM sha256 与 CC0 清单不符 ' + b.length);
         fs.writeFileSync(VRM_FILE, b);
-        console.log('megastructure: fetched CC0 Sendagaya_Shino.vrm', b.length + 'B');
+        console.log('megastructure: fetched CC0 pink_vtuber_vrm0.vrm', b.length + 'B');
     }
     for (const c of CLIPS) {
         const p = path.join(ANIM_DIR, c.file);
@@ -278,17 +285,26 @@ export function buildWalker(vrmBuf, clips) {
     });
 
     // VRM 0.x materialProperties 与 glTF materials 同序；textureProperties 的槽位
-    // 就是 glTF textures 下标。_SphereAdd=Matcap_Rim / Matcap_RimHair 是 MToon 的
-    // 球面加法边缘光，头发另有 _spe 高光图、脸有 _out 描边宽度图。
+    // 就是 glTF textures 下标。_SphereAdd 是 MToon 的球面加法边缘光（VRoid 导出叫
+    // Matcap_Rim / Matcap_RimHair，Blender 收尾的自制模型叫 MatcapWarp），
+    // 头发的 _EmissionMap 就是高光图（VRoid 导出为 *_spe）。
+    // 8×8 的 Shader_NoneBlack / MatcapWarp 是导出器补位的黑图，必须跳过，
+    // 否则把它们当真 matcap 挂进 shader 会把边缘光整条乘成 0。
     const mp = j.extensions.VRM.materialProperties;
     const rimOf = new Map(), speOf = new Map();
+    function realTex(i) {
+        if (i === undefined || !j.textures[i]) return false;
+        const im = j.images[j.textures[i].source];
+        if (!im || im.bufferView === undefined) return false;
+        return j.bufferViews[im.bufferView].byteLength >= 1024;
+    }
     for (let mi = 0; mi < mp.length; mi++) {
-        const sphere = (mp[mi].textureProperties || {})._SphereAdd;
-        if (sphere !== undefined && /^Matcap_/.test(j.images[j.textures[sphere].source].name))
-            rimOf.set(mi, keepTex(sphere));
+        const tp = mp[mi].textureProperties || {};
+        if (realTex(tp._SphereAdd)) rimOf.set(mi, keepTex(tp._SphereAdd));
         if (/HAIR/.test(j.materials[mi].name)) {
-            const spe = j.textures.findIndex(t => j.images[t.source].name.endsWith('_spe'));
-            if (spe >= 0) speOf.set(mi, keepTex(spe));
+            let spe = tp._EmissionMap;
+            if (!realTex(spe)) spe = j.textures.findIndex(t => j.images[t.source].name.endsWith('_spe'));
+            if (realTex(spe)) speOf.set(mi, keepTex(spe));
         }
     }
     // 参数表写进 asset.extras：Godot 的 GLTFState.get_json() 能原样读出，
@@ -303,6 +319,10 @@ export function buildWalker(vrmBuf, clips) {
             ii: f._IndirectLightIntensity ?? 0.1,
             ow: f._OutlineWidth ?? 0, oc: (v._OutlineColor || [0, 0, 0, 1]).slice(0, 3),
             co: f._Cutoff ?? 0.5,
+            // MToon 的参数化边缘光：VRoid 导出把 _SphereAdd 当 matcap，Blender 收尾的
+            // 自制模型只有 8×8 黑占位图，改用 _RimColor / _RimLift / _RimFresnelPower。
+            rc: (v._RimColor || [0, 0, 0, 1]).slice(0, 3),
+            rl: f._RimLift ?? 0, rp: Math.min(64, f._RimFresnelPower ?? 4),
             am: m.alphaMode === 'BLEND' ? 2 : (m.alphaMode === 'MASK' ? 1 : 0),
             ds: m.doubleSided ? 1 : 0,
             rim: rimOf.has(mi) ? rimOf.get(mi) : -1,

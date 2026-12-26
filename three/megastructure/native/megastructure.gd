@@ -9,8 +9,8 @@ extends Node3D
 
 纯 GDScript 生成，无外部资源：一个 MultiMesh 承载全部混凝土体块/窗格/柱列，
 另一组承载云板与巨环；角色运行时 HTTP 拉部署目录的 CC0 二游 VRM/VRMA/MToon 合成 GLB，用 AnimationTree
-状态机按实测速度切 idle/walk/run 并匹配步频，按 VRM/MToon 参数重建三段赛璐璐漫反射、
-matcap 边缘光、头发高光与反面外扩描边，离线回落原语关节层级（含软接触阴影）；
+状态机按实测速度切 idle/walk/run 并匹配步频，按 27 组 VRM/MToon 参数重建三段赛璐璐
+漫反射、参数化/matcap 边缘光、头发高光与反面外扩描边，离线回落原语关节层级（含软接触阴影）；
 全屏 canvas shader 做体积光晕、暗角、颗粒与淡入淡出。
 复用 walking-block 原生版的 _emit/_mat/POST_GLSL 与电影分镜骨架。
 """
@@ -51,7 +51,7 @@ const PLAYER_R := 0.8             # 小人贴地碰撞半径（1.8m 高、肩宽
 # 交给 GLTFDocument 解析（设备内嵌的就是完整 Godot，gltf 模块在）。pck 不放二进制，
 # 拉不到就退回程序化人形，离线照样能玩。
 const CHAR_URL := "http://127.0.0.1:18082/megastructure/walker.glb"
-const CHAR_SCALE := 1.094         # CC0 VRM 绑定高 1.645m，缩放到 1.8m 尺度标尺
+const CHAR_SCALE := 1.106         # CC0 VRM 绑定高 1.627m，缩放到 1.8m 尺度标尺
 const CHAR_FACING := PI          # VRM 0.x 正面 −z，转 PI 对齐 figure_root 的 +z 前方
 # 动画状态机：idle / walk / run 三段 CC0 VRMA 片段，按**实测位移速度**切换并交叉淡入。
 # 片段名义速度用来把步频对齐移动速度，避免原地滑步；推满摇杆会加速到 run 的名义速度。
@@ -553,8 +553,8 @@ func _figure() -> void:
 	_load_character()
 
 # ------------------------------------------------- 二游角色的 MToon 风格渲染链
-# VRM/MToon 是 VRoid / 二游角色的行业材质：分段漫反射 + shade 色 + 球面 matcap
-# 边缘光 + 头发高光 + 反面外扩描边。GLTFDocument 不认 VRM 扩展，staging 把 17 组
+# VRM/MToon 是 VRoid / 二游角色的行业材质：分段漫反射 + shade 色 + 球面 matcap /
+# 参数化边缘光 + 头发高光 + 反面外扩描边。GLTFDocument 不认 VRM 扩展，staging 把 27 组
 # MToon 参数写进 GLB 的 asset.extras.wb_mtoon，这里按材质名把 StandardMaterial3D
 # 换成自定义 spatial shader，并复制一份反面外扩的描边 pass（蒙皮由引擎自动注入）。
 const MTOON_GLSL := "uniform sampler2D u_albedo : source_color, filter_linear_mipmap, repeat_enable;\n" \
@@ -571,6 +571,8 @@ const MTOON_GLSL := "uniform sampler2D u_albedo : source_color, filter_linear_mi
 	+ "uniform float u_alpha_mode;\n" \
 	+ "uniform float u_bands;\n" \
 	+ "uniform float u_rim_pow;\n" \
+	+ "uniform vec3 u_rim_color : source_color;\n" \
+	+ "uniform float u_rim_lift;\n" \
 	+ "uniform float u_rim_gain;\n" \
 	+ "uniform float u_has_matcap;\n" \
 	+ "uniform float u_has_spe;\n" \
@@ -596,7 +598,9 @@ const MTOON_GLSL := "uniform sampler2D u_albedo : source_color, filter_linear_mi
 	+ "  col *= 1.18;\n" \
 	+ "  float fres = pow(1.0 - clamp(dot(Nw, Vw), 0.0, 1.0), u_rim_pow);\n" \
 	+ "  vec2 mcuv = vec2(NORMAL.x, NORMAL.y) * 0.495 + 0.5;\n" \
-	+ "  col += texture(u_matcap, mcuv).rgb * fres * u_rim_gain * u_has_matcap;\n" \
+	+ "  vec3 rim = u_rim_color * min(1.0, fres + u_rim_lift)\n" \
+	+ "           + texture(u_matcap, mcuv).rgb * fres * u_has_matcap;\n" \
+	+ "  col += rim * u_rim_gain;\n" \
 	+ "  if (u_hair > 0.5) {\n" \
 	+ "    vec3 H = normalize(L + Vw);\n" \
 	+ "    float sp = pow(max(dot(Nw, H), 0.0), 42.0);\n" \
@@ -612,7 +616,7 @@ const MTOON_OUTLINE_GLSL := "shader_type spatial;\n" \
 	+ "void vertex() { VERTEX += NORMAL * u_width; }\n" \
 	+ "void fragment() { ALBEDO = u_color; }\n"
 const TOON_BANDS := 3.0           # 三段赛璐璐明度
-const OUTLINE_GAIN := 0.12        # MToon _OutlineWidth → 世界单位，随跟距保持像素宽度
+const OUTLINE_GAIN := 0.16        # MToon _OutlineWidth → 世界单位，随跟距保持像素宽度
 var mtoon_shaders: Dictionary = {}
 var mtoon_outline_mats: Array = []   # [{mat, ow}]，每帧按跟距刷新描边宽度
 var mtoon_stats := {"surfaces": 0, "outlines": 0, "params": 0}
@@ -682,7 +686,10 @@ func _apply_mtoon(state: GLTFState, sc: Node3D) -> void:
 			m.set_shader_parameter("u_cutoff", p.co)
 			m.set_shader_parameter("u_alpha_mode", p.am)
 			m.set_shader_parameter("u_bands", TOON_BANDS)
-			m.set_shader_parameter("u_rim_pow", 3.0)
+			m.set_shader_parameter("u_rim_pow", clampf(float(p.get("rp", 3.0)), 1.0, 64.0))
+			m.set_shader_parameter("u_rim_lift", clampf(float(p.get("rl", 0.0)), 0.0, 1.0))
+			var rc: Array = p.get("rc", [0, 0, 0])
+			m.set_shader_parameter("u_rim_color", Vector3(rc[0], rc[1], rc[2]))
 			m.set_shader_parameter("u_rim_gain", 0.85)
 			m.set_shader_parameter("u_spec_gain", 0.65)
 			m.set_shader_parameter("u_hair", p.hair)

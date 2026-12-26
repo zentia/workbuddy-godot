@@ -98,5 +98,5 @@ if (wheel > 0 || wheelOut > 0 || keys.length || drag.length === 4 || click.lengt
 
 await new Promise((r) => godot.on('exit', r));
 const shots = fs.readdirSync(out).filter((f) => /^frame\d+\.png$/.test(f)).sort();
-console.log(log.split('\n').filter((l) => /landing|Movie|Done|ERROR|SCRIPT/.test(l)).join('\n'));
+console.log(log.split('\n').filter((l) => /landing|Movie|Done|ERROR|SCRIPT|megastructure-/.test(l)).join('\n'));
 console.log(`frames=${shots.length} last=${out}/${shots.at(-1)}`);

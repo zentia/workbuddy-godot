@@ -31,7 +31,8 @@
 * **无限墙**：2600m 长墙 + 72 根柱列 + 每隔 6 根一盏极小柱顶灯，也是尺度标尺。
 * **第三人称 / 尺度标尺**：一个 1.8m 的带骨架人物（从 14, 0, 42 出发）既是玩家
   也是尺度标尺，旁边一辆 4.2m 的车留在原地。角色不再和建筑共用一个 `MultiMesh`，
-  主用 `walker.glb` 的 148 骨骼 VRM 角色 + `idle`/`walk`/`run` 动画状态机，离线回落
+  主用 `walker.glb` 的 511 骨骼 VRM 角色（63,498 tris / 27 组 MToon 材质）+
+  `idle`/`walk`/`run` 动画状态机，离线回落
   `Node3D` 关节层级 + 低分段原语网格（详见「角色模型」一节）；
   `_pose_figure()` 每帧把 `figure_root` 贴到 `figure_pos`、绕 Y 转到 `face_yaw`
   （移动方向，与相机 `yaw` 分离），并调 `_sync_char_anim()` 按实测速度切状态、
@@ -169,7 +170,7 @@ XZ 光照图会把贴地遮挡套到整面墙，整屏亮度掉到 21.8（`nonBl
 
 ## 角色模型（CC0 二游 VRM + VRMA 动作 + 动画状态机 + MToon 渲染链）
 
-角色换过五版：最初是 6 个纯黑 `BoxMesh` 实例；第二版是运行时 `Node3D` 关节层级 +
+角色换过六版：最初是 6 个纯黑 `BoxMesh` 实例；第二版是运行时 `Node3D` 关节层级 +
 低分段原语（33 个 `MeshInstance3D`、背包/肩带/靴子/边缘光、`sin(t*2.6)` 驱动髋膝肩肘
 四组关节、64² 径向 alpha 软接触阴影），依旧是一堆原语拼的，观感不合格；第三版用
 上游 Tripo AI 生成的 65 骨骼长枪兵 GLB（裁剪到只有 `walk` 一段动画），不是二游风格，
@@ -177,16 +178,29 @@ XZ 光照图会把贴地遮挡套到整面墙，整屏亮度掉到 21.8（`nonBl
 CC0 的 VRMA 动作库，并把重定向、状态机、步频匹配一次补齐。第五版补上第四版缺的
 **原生二游渲染链**：第四版把 VRM/MToon 材质退化成了 `KHR_materials_unlit` 平涂并
 按贴图均值硬提亮度，人物等于一张不吃光的纸片，眼线/睫毛的深红 `baseColorFactor`
-还被亮度补偿冲掉；这一版把 17 组 MToon 参数、matcap 边缘光与头发高光贴图从上游
-保留下来，运行时重建三段赛璐璐漫反射 + 反面外扩描边。
+还被亮度补偿冲掉；第五版把 17 组 MToon 参数、matcap 边缘光与头发高光贴图从上游
+保留下来，运行时重建三段赛璐璐漫反射 + 反面外扩描边。第六版是**换模型**：VRoid
+2018 官方样例「千驮谷筱」是默认预设校服，几何密度与造型都撑不起二游角色；换成
+CC0 的 `Pink Claw-Clip Girl`（VRoid 建模 + Blender 收尾）：樱粉半扎发抓夹、青色眼睛、
+白羽绒外套 / 米色开衫 / 黑色短裙，63,498 tris（翻倍）、8 蒙皮 / 511 骨骼头发裙摆链、
+27 组 MToon 材质、83 表情 / 1265 morph target。渲染链、重定向、状态机、步频匹配
+整套保留并适配：新增 `_SphereAdd` / `_EmissionMap` 通用槽位提取（跳过 8×8 黑占位图）
+与 MToon 参数化边缘光（`_RimColor` / `_RimLift` / `_RimFresnelPower`）。
 
 ### 资产从哪来、为什么不进仓库
 
-* 模型 `Sendagaya_Shino.vrm`：VRoid Project / pixiv 官方样例「千驮谷筱」，VRM 0.x，
-  内嵌 `meta.licenseName=CC0`、`commercialUssageName=Allow`；镜像
-  `Chengyunlai/komorebi` 的 `assets/avatars/sendagaya-shino/Sendagaya_Shino.vrm`
-  带 provenance（源自 `madjin/vrm-samples` 固定提交）。15,074,328B，
-  153 节点 / 3 蒙皮网格 / 148 骨骼 / 17 张平涂贴图 / 1.645m 高。
+* 模型 `pink_vtuber_vrm0.vrm`：`H0541yomi/pink-vtuber` 的
+  `out/pink_vtuber_vrm0.vrm`，VRM 0.x「Pink Claw-Clip Girl」。仓库 README 明确
+  **CC0 / Use, edit, stream, sell, redistribute / No credit needed**，内嵌 meta 也是
+  `licenseName=CC0`、`commercialUssageName=Allow`，`reference` 注明
+  「Made with VRoid Studio (pixiv Inc.) and Blender」。26,310,724B、sha256
+  `aa849a42442325b93c75878b91658b1e2ef41bcfe739fb1fae3e9b7d5216a808`；
+  519 节点 / 8 蒙皮网格 / 511 骨骼 / 27 材质 / 33 贴图 / 63,498 tris /
+  1.627m 高 / 83 组表情 / 1265 个 morph target。
+  同仓库另有 VRM 1.0 版 `pink_vtuber.vrm`；选 0.x 是为了沿用已验证的
+  VRMA → VRM 0.x 重定向链，不引入第二套坐标系。
+  之前用的是 pixiv / VRoid 官方 CC0 样例 `Sendagaya_Shino.vrm`（15,074,328B、
+  31,211 tris / 148 骨骼 / 17 材质），换掉的原因就是造型与细节都不够。
 * 动画 `idle-01.vrma` / `walk.vrma` / `run-slow.vrma`：VRMA 1.0，
   `SanHsien/voxavatar` 的 `public/assets/manifest.json` 逐条标注 **CC0 1.0 Universal**
   （`sashii`「Sachi VRMA 1」；`walk`/`run-slow` 由 sashii 重定向自 JenJell 的 Josie 动作）。
@@ -199,11 +213,11 @@ CC0 的 VRMA 动作库，并把重定向、状态机、步频匹配一次补齐�
   （否则 `__build` 不 bump、热重载也停了），游戏回落程序化人形。
 * `buildWalker()` 是纯函数，CLI 可单独跑
   `node scripts/stage-megastructure-walker.mjs [输出路径]` 复现：
-  丢掉法线/缩略图、VRM 扩展、41 组 morph target、表情与视线通道，保留 17 张
-  basecolor + `Matcap_Rim` / `Matcap_RimHair` / 头发 `_spe` 高光图（共 20 张），
-  并把 17 组 `VRM/MToon` 材质参数写进 `asset.extras.wb_mtoon`，重建 glTF JSON + BIN
-  （4 字节对齐），15MB → 7,179,024B、md5 `1d394f7fa7576a9462c54b3f02041e38`，
-  内含 `idle`(7.967s) / `walk`(0.767s) / `run`(0.708s) 三段动画。
+  丢掉法线/缩略图、VRM 扩展、1265 个 morph target、表情与视线通道，保留 23 张
+  basecolor + 头发高光图，并把 27 组 `VRM/MToon` 材质参数写进
+  `asset.extras.wb_mtoon`，重建 glTF JSON + BIN（4 字节对齐），
+  26MB → 5,809,372B、md5 `02f8e99aa946036adc3e11fccffbf767`，
+  内含 `idle`(50 轨) / `walk`(51 轨) / `run`(37 轨) 三段动画。
 * **不再写 `KHR_materials_unlit`、也不再改 `baseColorFactor`**：unlit 让角色完全不吃
   场景光，亮度补偿（暗贴图 ×1.55）又把眼线/睫毛的深红 `baseColorFactor` 覆盖掉，
   这是第四版「狗模型」的根因。现在材质走标准 PBR 描述，GLTFDocument 生成带
@@ -223,7 +237,7 @@ VRMA 是 VRM 1.0 归一化人形骨架的动画，通道值是**归一化 T-pose
    hips 位移按 hipsParent 世界矩阵变换。
 2. `createVRMAnimationHumanoidTracks`：VRM 0.x 是 −z 朝前，旋转四元数做 180° Y 翻转
    `(x,y,z,w)→(−x,y,−z,w)`；hips 位移翻 x/z、y 不变，整体乘
-   `humanoidY / restHipsPosition.y`（这里 `0.93503 / 0.90799 = 1.0298`）。
+   `humanoidY / restHipsPosition.y`（这里 `0.94216 / 0.90799 = 1.0376`）。
 3. `VRMHumanoidRig.update()`：贴回原始骨架 `raw = P⁻¹ * rig * P * restQ`
    （VRoid 0.x 所有节点静止旋转都是单位四元数，所以这一步恒等）。
    通道目标按 `VRMC_vrm_animation.humanoid.humanBones` 映射到 VRM 的
@@ -240,14 +254,18 @@ VRoid / VRM 的 `VRM/MToon` 就是二游角色的行业标准材质：分段漫�
 `_OutlineWidth` / `_OutlineColor` 反面描边。Godot 的 `GLTFDocument` 不认 `VRM` 扩展，
 所以不能靠导入器「自动」拿到这套效果，必须自己接：
 
-1. `buildWalker()` 从 `extensions.VRM.materialProperties` 抽出 17 组参数
-   （`sh / ss / st / sg / ii / ow / oc / co / am / ds / rim / spe / hair / eye`），
-   连同 `wb_materials` 材质名表写进 `asset.extras`；`textureProperties._SphereAdd`
-   的槽位就是 glTF textures 下标，`Matcap_Rim`(脸/衣) / `Matcap_RimHair`(发) 与
-   头发 `_spe` 图一并保留。
+1. `buildWalker()` 从 `extensions.VRM.materialProperties` 抽出 27 组参数
+   （`sh / ss / st / sg / ii / ow / oc / co / am / ds / rim / spe / hair / eye`，
+   加 `rc / rl / rp` 参数化边缘光），连同 `wb_materials` 材质名表写进 `asset.extras`；
+   `textureProperties._SphereAdd`（VRoid 导出叫 `Matcap_Rim` / `Matcap_RimHair`，
+   Blender 收尾的自制模型叫 `MatcapWarp`）与头发 `_EmissionMap` 高光图按槽位取，
+   **跳过 8×8 的 `Shader_NoneBlack` / `MatcapWarp` 黑占位图**（否则把假 matcap
+   挂进 shader 会把边缘光整条乘成 0）。新模型没有真 matcap，因此补上 MToon 的
+   参数化边缘光：`_RimColor` × `min(1, fresnel + _RimLift)`，指数取
+   `_RimFresnelPower`（钳到 64），与 matcap 项相加。
 2. `_apply_mtoon(state, sc)` 用 `GLTFState.get_json()` 读回 extras，
    `get_images()` + `json.textures[i].source` 取回 matcap/高光贴图；遍历
-   `find_children("*", "MeshInstance3D")` 的 67 个表面，按 `resource_name` 找到参数，
+   `find_children("*", "MeshInstance3D")` 的 26 个表面，按 `resource_name` 找到参数，
    把 `StandardMaterial3D` 换成自定义 `spatial` shader。四种 `render_mode` 变体
    （`cull_back` / `cull_disabled` / `blend_mix` × cull）对应 MToon 的
    `_BlendMode` 与 `doubleSided`；MASK 材质在 fragment 里 `discard` 做 alpha 裁切。
@@ -260,18 +278,20 @@ VRoid / VRM 的 `VRM/MToon` 就是二游角色的行业标准材质：分段漫�
 4. 描边用**反面外扩**：`inst.duplicate(0)` 复制 `MeshInstance3D` 与
    `mesh.duplicate()`，保留相对 `skeleton` NodePath，逐表面挂
    `render_mode unshaded, cull_front` 的 shader，`vertex()` 里
-   `VERTEX += NORMAL * u_width`（蒙皮由 Godot 自动注入，见自检 `skinned=3`）。
+   `VERTEX += NORMAL * u_width`（蒙皮由 Godot 自动注入，见自检 `skinned=8`）。
+   新模型 `_OutlineWidth` 在 0.04…0.14 之间（旧样例统一 0.165），
+   `OUTLINE_GAIN` 由 0.12 提到 0.16 保持近似像素宽。
    `_sync_outline_width()` 每帧按 `dist` 刷新宽度，实现 MToon 的
    `_OutlineWidthMode=ScreenCoordinates`，镜头拉远时描边仍是近似像素宽。
 
 `--wb-toon` 自检打印实际生效数量，不是靠肉眼看画面：
 
 ```
-[megastructure-toon] surfaces=67 outlines=3 skinned=3 params=17 shaders=4 bands=3
-[megastructure-toon-check] surfaces=67 outlines=3 skinned=3 params=17 shaders=4 outline_mats=67
+[megastructure-toon] surfaces=26 outlines=8 skinned=8 params=27 shaders=4 bands=3
+[megastructure-toon-check] surfaces=26 outlines=8 skinned=8 params=27 shaders=4 outline_mats=26
 ```
 
-`skinned=3` 是硬校验：描边副本必须仍挂在 `Skeleton3D` 上且 `ArrayMesh` 带
+`skinned=8` 是硬校验：描边副本必须仍挂在 `Skeleton3D` 上且 `ArrayMesh` 带
 `ARRAY_FORMAT_BONES`，否则会退化成绑定姿态的静态鬼影。调试期踩过的两个坑：
 Godot shader 语言不支持 `uniform float a, b, c;` 逗号声明（拆成单条），
 `const X := \` 单独一行接字符串也不合法（要用 `+ "..."` 续行）。
@@ -543,6 +563,23 @@ node scripts/png-pixels.mjs /root/workspace/shots-toon-base
 # 应打印：[megastructure-toon-check] surfaces=67 outlines=3 skinned=3 params=17 shaders=4 outline_mats=67
 # 四套 diff 2.807 / 12.448 / 34.347 / 9.829 全 verdict ok；pck 渲 26 帧 9.903 / ok
 
+# 换模型验收（本版）：Pink Claw-Clip Girl
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-pink-base2 --godot-args '--wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-pink-left --godot-args '--wb-stick=left --wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-pink-look --godot-args '--wb-stick=look --wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-pink-anim --godot-args '--wb-anim --wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-pink-collide --godot-args '--wb-collide'
+# 应打印：[megastructure-char] loaded bytes=5809372 bones=511 clips=["idle", "run", "walk"]
+# 应打印：[megastructure-toon-check] surfaces=26 outlines=8 skinned=8 params=27 shaders=4 outline_mats=26
+# --wb-anim 依次 idle->walk(1.60) / walk->run(2.90) / run->idle(0.00)
+# --wb-collide：wall/body inside=0 past_wall=0
+# 四套 diff 10.012 / 12.523 / 34.431 / 10.031 全 verdict ok；pck 渲 26 帧 10.012 / ok
+
 # 立面阴影烘焙 + 近场 CSM 验收：同上三套
 node scripts/godot-shot.mjs --project three/megastructure/native --frames 32 --fps 4 \
   --out /root/workspace/shots-fac-final-base
@@ -770,14 +807,14 @@ A/B 拆开看：`shadow=1.0` 关掉立面图只留 CSM 收窄时色数 270、std
 f120 429→481）。高度雾仍保持 `fog_height=8` / `fog_height_density=0.0022`：
 试过抬到 14 / 26，画面指标几乎不变，就没有引入无谓的参数改动。
 
-`native.pck` 52320B、md5 `6d1234798c638aa22c29947b77ab3431`（含修好冷启动的 `boot.gdc`
+`native.pck` 52480B、md5 `fae2706f925ffe0a86fa44324d8e34c3`（含修好冷启动的 `boot.gdc`
 与 MMO 操控 + 自动漫游 + 碰撞 + 混凝土纹理 + 光照图烘焙 + 立面阴影烘焙 +
 近场 CSM + CC0 二游 VRM 角色加载 + MToon 赛璐璐渲染链 + AnimationTree 动画状态机 +
 程序化人形回落版内置脚本），与 `18082/megastructure/native.pck` 一致；
 `18082/megastructure/megastructure.gd` 与本地源码 md5
-`fa0bd95dd61b9e233d52512156e9a8c0` 一致；
-`18082/megastructure/walker.glb` 7,179,024B、md5
-`1d394f7fa7576a9462c54b3f02041e38`，与 `buildWalker()` 复现结果一致。
+`402a78f6ce5e21ba788ab91599d15eed` 一致；
+`18082/megastructure/walker.glb` 5,809,372B、md5
+`02f8e99aa946036adc3e11fccffbf767`，与 `buildWalker()` 复现结果一致。
 `three-watch.mjs` 会在源码/导出变化后自动部署并 bump `__build`，所以这次角色改动
 在手机上也会热重载生效（纹理与两张光照图是运行时生成的，pck 体积变化只来自 GDScript 代码
 （含 shader 字符串与生成代码），不含任何贴图资源；`walker.glb` 由 `build.mjs`
