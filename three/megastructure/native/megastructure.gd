@@ -560,9 +560,13 @@ func _figure() -> void:
 const MTOON_GLSL := "uniform sampler2D u_albedo : source_color, filter_linear_mipmap, repeat_enable;\n" \
 	+ "uniform sampler2D u_matcap : source_color, filter_linear, repeat_disable;\n" \
 	+ "uniform sampler2D u_spe : source_color, filter_linear, repeat_enable;\n" \
+	+ "uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap, repeat_enable;\n" \
 	+ "uniform vec4 u_color : source_color;\n" \
 	+ "uniform vec3 u_shade : source_color;\n" \
 	+ "uniform vec3 u_sun;\n" \
+	+ "uniform vec3 u_rim_warm : source_color;\n" \
+	+ "uniform vec3 u_rim_cool : source_color;\n" \
+	+ "uniform vec3 u_char_fwd;\n" \
 	+ "uniform float u_shift;\n" \
 	+ "uniform float u_toony;\n" \
 	+ "uniform float u_grade;\n" \
@@ -576,8 +580,10 @@ const MTOON_GLSL := "uniform sampler2D u_albedo : source_color, filter_linear_mi
 	+ "uniform float u_rim_gain;\n" \
 	+ "uniform float u_has_matcap;\n" \
 	+ "uniform float u_has_spe;\n" \
+	+ "uniform float u_has_normal;\n" \
 	+ "uniform float u_hair;\n" \
 	+ "uniform float u_eye;\n" \
+	+ "uniform float u_metal;\n" \
 	+ "uniform float u_spec_gain;\n" \
 	+ "void fragment() {\n" \
 	+ "  vec4 base = texture(u_albedo, UV) * u_color;\n" \
@@ -585,41 +591,95 @@ const MTOON_GLSL := "uniform sampler2D u_albedo : source_color, filter_linear_mi
 	+ "  if (u_alpha_mode > 1.5) { if (a < 0.01) discard; }\n" \
 	+ "  else if (u_alpha_mode > 0.5) { if (a < u_cutoff) discard; a = 1.0; }\n" \
 	+ "  else { a = 1.0; }\n" \
-	+ "  vec3 Nw = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);\n" \
+	+ "  // 法线贴图（MToon _BumpMap）：GLTFDocument 给蒙皮网格生成了 TANGENT/BINORMAL，\n" \
+	+ "  // 发丝/衣纹起伏要参与赛璐璐明暗边界，否则色阶永远贴在平滑的插值法线上。\n" \
+	+ "  vec3 N = NORMAL;\n" \
+	+ "  if (u_has_normal > 0.5) {\n" \
+	+ "    vec3 nm = texture(u_normal_tex, UV).xyz * 2.0 - 1.0;\n" \
+	+ "    N = normalize(mat3(TANGENT, BINORMAL, NORMAL) * nm);\n" \
+	+ "  }\n" \
+	+ "  vec3 Nw = normalize((INV_VIEW_MATRIX * vec4(N, 0.0)).xyz);\n" \
 	+ "  vec3 Vw = normalize((INV_VIEW_MATRIX * vec4(VIEW, 0.0)).xyz);\n" \
 	+ "  vec3 L = normalize(u_sun);\n" \
+	+ "  // MToon  shadeShift / shadeToony：半兰伯特先平移，再按 toony 收窄明暗过渡带，\n" \
+	+ "  // 最后量化成三段明度；边界宽度由 1-toony 决定（toony=0.9 几乎是硬边）。\n" \
 	+ "  float lam = dot(Nw, L) * 0.5 + 0.5;\n" \
-	+ "  float s = clamp((lam * u_grade + u_shift + 0.5) / max(0.06, 1.0 - u_toony), 0.0, 1.0);\n" \
+	+ "  float shifted = clamp(lam * u_grade + u_shift + 0.5, 0.0, 1.0);\n" \
+	+ "  float s = clamp((shifted - 0.5) / max(0.06, 1.0 - u_toony) + 0.5, 0.0, 1.0);\n" \
 	+ "  float q = clamp(floor(s * u_bands + 0.15) / max(1.0, u_bands - 1.0), 0.0, 1.0);\n" \
 	+ "  if (u_eye > 0.5) q = max(q, 0.62);\n" \
 	+ "  vec3 shadel = mix(vec3(1.0), u_shade, 0.72);\n" \
 	+ "  vec3 col = mix(base.rgb * shadel, base.rgb, q);\n" \
 	+ "  col += base.rgb * (0.08 + u_indirect * 0.8);\n" \
 	+ "  col *= 1.18;\n" \
-	+ "  float fres = pow(1.0 - clamp(dot(Nw, Vw), 0.0, 1.0), u_rim_pow);\n" \
-	+ "  vec2 mcuv = vec2(NORMAL.x, NORMAL.y) * 0.495 + 0.5;\n" \
-	+ "  vec3 rim = u_rim_color * min(1.0, fres + u_rim_lift)\n" \
+	+ "  // 定向边缘光：太阳落在角色左右哪一侧决定暖/冷，逆光越正越亮，\n" \
+	+ "  // 而不是一盏全角度均匀的 fresnel 白边。\n" \
+	+ "  vec3 fwd = normalize(vec3(u_char_fwd.x, 0.0, u_char_fwd.z) + vec3(0.0001));\n" \
+	+ "  vec3 right = normalize(cross(vec3(0.0, 1.0, 0.0), fwd));\n" \
+	+ "  vec3 Lp = normalize(vec3(L.x, 0.0, L.z) + vec3(0.0001));\n" \
+	+ "  float sun_side = dot(right, Lp) >= 0.0 ? 1.0 : -1.0;\n" \
+	+ "  float warm = clamp(0.5 + 0.5 * dot(Nw, right) * sun_side, 0.0, 1.0);\n" \
+	+ "  vec3 dir_rim = mix(u_rim_cool, u_rim_warm, warm);\n" \
+	+ "  float back = clamp(dot(fwd, -Lp) * 0.5 + 0.5, 0.0, 1.0);\n" \
+	+ "  float nv = clamp(dot(Nw, Vw), 0.0, 1.0);\n" \
+	+ "  float fres = pow(1.0 - nv, u_rim_pow);\n" \
+	+ "  float rim_f = clamp(fres + u_rim_lift * pow(1.0 - nv, 2.0), 0.0, 1.0);\n" \
+	+ "  vec2 mcuv = vec2(N.x, N.y) * 0.495 + 0.5;\n" \
+	+ "  vec3 rim = dir_rim * (0.35 + 0.65 * back) * rim_f\n" \
+	+ "           + u_rim_color * rim_f * 0.35\n" \
 	+ "           + texture(u_matcap, mcuv).rgb * fres * u_has_matcap;\n" \
 	+ "  col += rim * u_rim_gain;\n" \
+	+ "  vec3 H = normalize(L + Vw);\n" \
+	+ "  float ndh = max(dot(Nw, H), 0.0);\n" \
 	+ "  if (u_hair > 0.5) {\n" \
-	+ "    vec3 H = normalize(L + Vw);\n" \
-	+ "    float sp = pow(max(dot(Nw, H), 0.0), 42.0);\n" \
+	+ "    // 头发高光走 _spe 发丝遮罩，是二游的「天使环」而不是普通 Blinn-Phong。\n" \
+	+ "    float sp = pow(ndh, 42.0);\n" \
 	+ "    col += vec3(1.0, 0.93, 0.84) * sp * texture(u_spe, UV).r * u_spec_gain * u_has_spe;\n" \
+	+ "  }\n" \
+	+ "  if (u_metal > 0.5) {\n" \
+	+ "    // 拉链/扣件/发夹等硬质件用窄而硬的赛璐璐高光带，跟软布料拉开材质层次。\n" \
+	+ "    float sp = pow(ndh, 96.0);\n" \
+	+ "    col += vec3(1.0, 0.96, 0.88) * step(0.30, sp) * sp * u_spec_gain * 0.9;\n" \
 	+ "  }\n" \
 	+ "  ALBEDO = col;\n" \
 	+ "  ALPHA = a;\n" \
 	+ "}\n"
+# 描边不是纯黑：MToon 的 _OutlineColor 本身就是发色/肤色系的深色，
+# 再按底色染、按太阳方向做冷暖偏移，并用 _OutlineWidthTexture 逐 UV 控制粗细
+# （脸部 256² 宽度图让眼线/睫毛只在需要的地方留线）。
 const MTOON_OUTLINE_GLSL := "shader_type spatial;\n" \
 	+ "render_mode unshaded, cull_front;\n" \
+	+ "uniform sampler2D u_owt : filter_linear, repeat_disable;\n" \
+	+ "uniform sampler2D u_base : source_color, filter_linear, repeat_disable;\n" \
 	+ "uniform float u_width;\n" \
+	+ "uniform float u_has_owt;\n" \
+	+ "uniform float u_has_base;\n" \
 	+ "uniform vec3 u_color : source_color;\n" \
-	+ "void vertex() { VERTEX += NORMAL * u_width; }\n" \
-	+ "void fragment() { ALBEDO = u_color; }\n"
+	+ "uniform vec3 u_sun;\n" \
+	+ "uniform vec3 u_rim_warm : source_color;\n" \
+	+ "void vertex() {\n" \
+	+ "  float w = u_width;\n" \
+	+ "  if (u_has_owt > 0.5) w *= clamp(texture(u_owt, UV).r, 0.0, 1.0);\n" \
+	+ "  VERTEX += NORMAL * w;\n" \
+	+ "}\n" \
+	+ "void fragment() {\n" \
+	+ "  vec3 Nw = normalize((INV_VIEW_MATRIX * vec4(NORMAL, 0.0)).xyz);\n" \
+	+ "  float lit = clamp(dot(Nw, normalize(u_sun)) * 0.5 + 0.5, 0.0, 1.0);\n" \
+	+ "  vec3 ink = u_color * 0.62;\n" \
+	+ "  if (u_has_base > 0.5) ink = mix(ink, texture(u_base, UV).rgb * 0.42, 0.35);\n" \
+	+ "  ink *= mix(vec3(0.74, 0.84, 1.0), vec3(1.06, 0.95, 0.88), lit);\n" \
+	+ "  ink += u_rim_warm * pow(lit, 3.0) * 0.10;\n" \
+	+ "  ALBEDO = ink;\n" \
+	+ "}\n"
 const TOON_BANDS := 3.0           # 三段赛璐璐明度
+const TOON_RIM_WARM := Vector3(1.00, 0.72, 0.54)   # 太阳侧轮廓：暖橙
+const TOON_RIM_COOL := Vector3(0.42, 0.62, 1.00)   # 背光侧轮廓：冷蓝（呼应云海）
 const OUTLINE_GAIN := 0.16        # MToon _OutlineWidth → 世界单位，随跟距保持像素宽度
 var mtoon_shaders: Dictionary = {}
 var mtoon_outline_mats: Array = []   # [{mat, ow}]，每帧按跟距刷新描边宽度
-var mtoon_stats := {"surfaces": 0, "outlines": 0, "params": 0}
+var mtoon_surf_mats: Array = []      # 每帧刷新人物朝向，供定向边缘光用
+var mtoon_stats := {"surfaces": 0, "outlines": 0, "params": 0, "skinned": 0,
+	"normals": 0, "owt": 0, "metals": 0}
 
 func _flat_tex(c: Color) -> ImageTexture:
 	var im := Image.create(1, 1, false, Image.FORMAT_RGBA8)
@@ -654,20 +714,28 @@ func _apply_mtoon(state: GLTFState, sc: Node3D) -> void:
 	var black := _flat_tex(Color(0, 0, 0, 1))
 	var outline_sh := Shader.new()
 	outline_sh.code = MTOON_OUTLINE_GLSL
+	var white := _flat_tex(Color(1, 1, 1, 1))
 	var count := 0
 	var outlines := 0
+	var normals := 0
+	var widths := 0
+	var metals := 0
+	mtoon_surf_mats.clear()
+	mtoon_outline_mats.clear()
 	for mi in sc.find_children("*", "MeshInstance3D", true, false):
 		var inst := mi as MeshInstance3D
 		var mesh: Mesh = inst.mesh
 		if mesh == null:
 			continue
 		var surf_p: Array = []
+		var surf_base: Array = []    # 原 StandardMaterial3D 的 albedo，供彩色描边染色
 		for s in range(mesh.get_surface_count()):
 			var src := mesh.surface_get_material(s) as StandardMaterial3D
 			if src == null: continue
 			var p: Dictionary = byname.get(src.resource_name, {})
 			if p.is_empty(): continue
 			surf_p.append(p)
+			surf_base.append(src.albedo_texture)
 			var mode := 0
 			if p.am == 2:
 				mode = 3 if p.ds == 1 else 2
@@ -694,6 +762,20 @@ func _apply_mtoon(state: GLTFState, sc: Node3D) -> void:
 			m.set_shader_parameter("u_spec_gain", 0.65)
 			m.set_shader_parameter("u_hair", p.hair)
 			m.set_shader_parameter("u_eye", p.eye)
+			m.set_shader_parameter("u_rim_warm", TOON_RIM_WARM)
+			m.set_shader_parameter("u_rim_cool", TOON_RIM_COOL)
+			m.set_shader_parameter("u_char_fwd", Vector3(sin(face_yaw), 0.0, cos(face_yaw)))
+			m.set_shader_parameter("u_metal", float(p.get("mt", 0)))
+			mtoon_surf_mats.append(m)
+			if p.get("mt", 0) == 1: metals += 1
+			# staging 把 MToon _BumpMap 写成 glTF normalTexture，GLTFDocument 会挂到
+			# StandardMaterial3D.normal_texture；这里转绑到自定义 shader 的切线空间采样。
+			var ntex: Texture2D = white
+			if src.normal_texture != null:
+				ntex = src.normal_texture
+				normals += 1
+			m.set_shader_parameter("u_normal_tex", ntex)
+			m.set_shader_parameter("u_has_normal", 1.0 if src.normal_texture != null else 0.0)
 			var rimtex: Texture2D = black
 			if p.rim >= 0 and p.rim < texs.size():
 				var ii: int = texs[p.rim].source
@@ -723,6 +805,21 @@ func _apply_mtoon(state: GLTFState, sc: Node3D) -> void:
 			om.shader = outline_sh
 			om.set_shader_parameter("u_color", Vector3(p2.oc[0], p2.oc[1], p2.oc[2]))
 			om.set_shader_parameter("u_width", p2.ow * OUTLINE_GAIN)
+			om.set_shader_parameter("u_sun", SUN_DIR)
+			om.set_shader_parameter("u_rim_warm", TOON_RIM_WARM)
+			var oi: int = p2.get("owt", -1)
+			var ot: Texture2D = white
+			if oi >= 0 and oi < texs.size():
+				var oii: int = texs[oi].source
+				if oii < imgs.size(): ot = imgs[oii]
+				widths += 1
+			om.set_shader_parameter("u_owt", ot)
+			om.set_shader_parameter("u_has_owt", 1.0 if oi >= 0 else 0.0)
+			var bt: Texture2D = surf_base[mini(s, surf_base.size() - 1)]
+			var has_base := bt != null
+			if not has_base: bt = black
+			om.set_shader_parameter("u_base", bt)
+			om.set_shader_parameter("u_has_base", 1.0 if has_base else 0.0)
 			dup.mesh.surface_set_material(s, om)
 			mtoon_outline_mats.append({"mat": om, "ow": p2.ow})
 		outlines += 1
@@ -733,15 +830,20 @@ func _apply_mtoon(state: GLTFState, sc: Node3D) -> void:
 		if o.get_node_or_null(o.skeleton) is Skeleton3D and o.mesh.get_surface_count() > 0:
 			if o.mesh.surface_get_format(0) & Mesh.ARRAY_FORMAT_BONES:
 				skinned += 1
-	mtoon_stats = {"surfaces": count, "outlines": outlines, "params": table.size(), "skinned": skinned}
-	print("[megastructure-toon] surfaces=%d outlines=%d skinned=%d params=%d shaders=%d bands=%.0f" % [
-		count, outlines, skinned, table.size(), mtoon_shaders.size(), TOON_BANDS])
+	mtoon_stats = {"surfaces": count, "outlines": outlines, "params": table.size(), "skinned": skinned,
+		"normals": normals, "owt": widths, "metals": metals}
+	print("[megastructure-toon] surfaces=%d outlines=%d skinned=%d params=%d shaders=%d bands=%.0f normals=%d widthmaps=%d metals=%d" % [
+		count, outlines, skinned, table.size(), mtoon_shaders.size(), TOON_BANDS, normals, widths, metals])
 
 func _sync_outline_width() -> void:
 	# MToon 的 _OutlineWidthMode=ScreenCoordinates：跟距变化时描边保持近似像素宽度。
 	var w := OUTLINE_GAIN * (0.35 + 0.065 * dist)
 	for e in mtoon_outline_mats:
 		(e.mat as ShaderMaterial).set_shader_parameter("u_width", e.ow * w)
+	# 定向边缘光的冷暖分界跟着人物朝向走，而不是钉死在世界坐标。
+	var fwd := Vector3(sin(face_yaw), 0.0, cos(face_yaw))
+	for m in mtoon_surf_mats:
+		(m as ShaderMaterial).set_shader_parameter("u_char_fwd", fwd)
 
 # 现成人物 GLB 异步加载：成功就替换程序化身体，失败/离线保留程序化人形。
 func _load_character() -> void:
@@ -1642,9 +1744,10 @@ func _process(delta: float) -> void:
 		toon_frames += 1
 	if toon_check and not toon_reported and toon_frames >= 12:
 		toon_reported = true
-		print("[megastructure-toon-check] surfaces=%d outlines=%d skinned=%d params=%d shaders=%d outline_mats=%d" % [
+		print("[megastructure-toon-check] surfaces=%d outlines=%d skinned=%d params=%d shaders=%d outline_mats=%d normals=%d widthmaps=%d metals=%d" % [
 			mtoon_stats.surfaces, mtoon_stats.outlines, mtoon_stats.skinned,
-			mtoon_stats.params, mtoon_shaders.size(), mtoon_outline_mats.size()])
+			mtoon_stats.params, mtoon_shaders.size(), mtoon_outline_mats.size(),
+			mtoon_stats.normals, mtoon_stats.owt, mtoon_stats.metals])
 	var now := Time.get_ticks_msec()
 	if now - fps_t0 >= 1000:
 		fps = float(frame) * 1000.0 / float(now - fps_t0)

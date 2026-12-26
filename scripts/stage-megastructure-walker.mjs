@@ -281,6 +281,11 @@ export function buildWalker(vrmBuf, clips) {
         if (out.pbrMetallicRoughness.baseColorTexture)
             out.pbrMetallicRoughness.baseColorTexture = { ...out.pbrMetallicRoughness.baseColorTexture,
                 index: keepTex(out.pbrMetallicRoughness.baseColorTexture.index) };
+        // 法线图必须进 GLB：GLTFDocument 会给蒙皮网格生成 TANGENT/BINORMAL，
+        // 卡通渲染的 shade 分级和头发高光要靠它把赛璐璐色阶贴到发丝/衣料起伏上。
+        // 8×8 的 Shader_NoneNormal 占位图跳过。
+        if (m.normalTexture && realTex(m.normalTexture.index))
+            out.normalTexture = { ...m.normalTexture, index: keepTex(m.normalTexture.index) };
         return out;
     });
 
@@ -291,7 +296,7 @@ export function buildWalker(vrmBuf, clips) {
     // 8×8 的 Shader_NoneBlack / MatcapWarp 是导出器补位的黑图，必须跳过，
     // 否则把它们当真 matcap 挂进 shader 会把边缘光整条乘成 0。
     const mp = j.extensions.VRM.materialProperties;
-    const rimOf = new Map(), speOf = new Map();
+    const rimOf = new Map(), speOf = new Map(), owtOf = new Map();
     function realTex(i) {
         if (i === undefined || !j.textures[i]) return false;
         const im = j.images[j.textures[i].source];
@@ -301,6 +306,8 @@ export function buildWalker(vrmBuf, clips) {
     for (let mi = 0; mi < mp.length; mi++) {
         const tp = mp[mi].textureProperties || {};
         if (realTex(tp._SphereAdd)) rimOf.set(mi, keepTex(tp._SphereAdd));
+        // 脸部描边宽度图（256²，逐 UV 控制描边粗细，MToon 的 _OutlineWidthTexture）。
+        if (realTex(tp._OutlineWidthTexture)) owtOf.set(mi, keepTex(tp._OutlineWidthTexture));
         if (/HAIR/.test(j.materials[mi].name)) {
             let spe = tp._EmissionMap;
             if (!realTex(spe)) spe = j.textures.findIndex(t => j.images[t.source].name.endsWith('_spe'));
@@ -327,6 +334,10 @@ export function buildWalker(vrmBuf, clips) {
             ds: m.doubleSided ? 1 : 0,
             rim: rimOf.has(mi) ? rimOf.get(mi) : -1,
             spe: speOf.has(mi) ? speOf.get(mi) : -1,
+            owt: owtOf.has(mi) ? owtOf.get(mi) : -1,
+            // 金属/硬质配件走窄高光，软布料不吃镜面；二游角色的扣件、拉链、发夹
+            // 靠这一档把材质层次拉开，而不是全场同一个 Blinn-Phong。
+            mt: /Zipper|Teeth|Snaps|Buttons|ClawClip|Choker/.test(m.name) ? 1 : 0,
             hair: /HAIR/.test(m.name) ? 1 : 0,
             eye: /EYE|FACE/.test(m.name) ? 1 : 0,
         };

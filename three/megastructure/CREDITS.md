@@ -170,7 +170,7 @@ XZ 光照图会把贴地遮挡套到整面墙，整屏亮度掉到 21.8（`nonBl
 
 ## 角色模型（CC0 二游 VRM + VRMA 动作 + 动画状态机 + MToon 渲染链）
 
-角色换过六版：最初是 6 个纯黑 `BoxMesh` 实例；第二版是运行时 `Node3D` 关节层级 +
+角色换过六版、渲染链做过两轮：最初是 6 个纯黑 `BoxMesh` 实例；第二版是运行时 `Node3D` 关节层级 +
 低分段原语（33 个 `MeshInstance3D`、背包/肩带/靴子/边缘光、`sin(t*2.6)` 驱动髋膝肩肘
 四组关节、64² 径向 alpha 软接触阴影），依旧是一堆原语拼的，观感不合格；第三版用
 上游 Tripo AI 生成的 65 骨骼长枪兵 GLB（裁剪到只有 `walk` 一段动画），不是二游风格，
@@ -186,6 +186,10 @@ CC0 的 `Pink Claw-Clip Girl`（VRoid 建模 + Blender 收尾）：樱粉半扎�
 27 组 MToon 材质、83 表情 / 1265 morph target。渲染链、重定向、状态机、步频匹配
 整套保留并适配：新增 `_SphereAdd` / `_EmissionMap` 通用槽位提取（跳过 8×8 黑占位图）
 与 MToon 参数化边缘光（`_RimColor` / `_RimLift` / `_RimFresnelPower`）。
+第七版不换模型，而是按「卡通渲染风格」把管线补齐：接上 `_BumpMap` 法线图与
+`_OutlineWidthTexture`、把均匀 fresnel 白边换成随太阳/人物朝向走的定向冷暖边缘光、
+纯黑描边换成底色染色 + 太阳冷暖偏移的彩色线、硬质件独立高光带（见
+「卡通渲染管线（本版补齐）」）。
 
 ### 资产从哪来、为什么不进仓库
 
@@ -256,7 +260,11 @@ VRoid / VRM 的 `VRM/MToon` 就是二游角色的行业标准材质：分段漫�
 
 1. `buildWalker()` 从 `extensions.VRM.materialProperties` 抽出 27 组参数
    （`sh / ss / st / sg / ii / ow / oc / co / am / ds / rim / spe / hair / eye`，
-   加 `rc / rl / rp` 参数化边缘光），连同 `wb_materials` 材质名表写进 `asset.extras`；
+   加 `rc / rl / rp` 参数化边缘光、`owt` 描边宽度图、`mt` 金属硬质件标志），
+   连同 `wb_materials` 材质名表写进 `asset.extras`；`_BumpMap` 写成 glTF
+   `normalTexture`（跳过 8×8 `Shader_NoneNormal` 占位图，26 个表面里 8 个有真法线图），
+   `_OutlineWidthTexture` 也按槽位取（4 组脸部材质，256²）；
+   卡通渲染链就是要靠这些槽位把色阶、发丝起伏与线宽贴回模型，不能只留 basecolor。
    `textureProperties._SphereAdd`（VRoid 导出叫 `Matcap_Rim` / `Matcap_RimHair`，
    Blender 收尾的自制模型叫 `MatcapWarp`）与头发 `_EmissionMap` 高光图按槽位取，
    **跳过 8×8 的 `Shader_NoneBlack` / `MatcapWarp` 黑占位图**（否则把假 matcap
@@ -269,27 +277,38 @@ VRoid / VRM 的 `VRM/MToon` 就是二游角色的行业标准材质：分段漫�
    把 `StandardMaterial3D` 换成自定义 `spatial` shader。四种 `render_mode` 变体
    （`cull_back` / `cull_disabled` / `blend_mix` × cull）对应 MToon 的
    `_BlendMode` 与 `doubleSided`；MASK 材质在 fragment 里 `discard` 做 alpha 裁切。
-3. shader 里用 `INV_VIEW_MATRIX` 把 `NORMAL` / `VIEW` 还原到世界空间，按 `SUN_DIR`
-   算 `lam = dot(N,L)*0.5+0.5`，`s = clamp(lam*grade + shift + 0.5, 0, 1)`，
-   再 `floor(s*3 + 0.15)/2` 量化成 3 段赛璐璐明度；`shadeColor` 向白混 0.72、
-   叠 `0.08 + indirect*0.8` 环境项与 1.18 曝光，避免暗面被压死（脸/眼材质把
-   最低明度钳到 0.62，保持二游脸部的平亮）。matcap 用视空间法线作球面 UV，
-   乘 `(1 - dot(N,V))^3` 的 fresnel；头发额外叠 Blinn-Phong 窄高光 × `_spe` 图。
+3. shader 里先用 `TANGENT/BINORMAL/NORMAL` 把 `normalTexture` 解到视空间法线
+   （`u_has_normal` 控制，26 表面中 8 个有真法线图），再用 `INV_VIEW_MATRIX`
+   还原 `N` / `VIEW` 到世界空间。按 `SUN_DIR` 算 `lam = dot(N,L)*0.5+0.5`，
+   `shifted = clamp(lam*grade + shift + 0.5, 0, 1)`，`s = clamp((shifted-0.5)/
+   max(0.06, 1-toony) + 0.5, 0, 1)` 收窄明暗过渡带，再 `floor(s*3 + 0.15)/2`
+   量化成 3 段赛璐璐明度；`shadeColor` 向白混 0.72、叠 `0.08 + indirect*0.8`
+   环境项与 1.18 曝光（脸/眼材质把最低明度钳到 0.62，保持二游脸部的平亮）。
+   matcap 用视空间法线作球面 UV 乘 `(1 - dot(N,V))^rp` 的 fresnel；
+   头发叠 Blinn-Phong 窄高光 × `_spe` 图，`mt=1` 的拉链/扣件/发夹叠
+   `pow(ndh, 96)` 的硬高光带，跟软布料拉开材质层次。
 4. 描边用**反面外扩**：`inst.duplicate(0)` 复制 `MeshInstance3D` 与
    `mesh.duplicate()`，保留相对 `skeleton` NodePath，逐表面挂
    `render_mode unshaded, cull_front` 的 shader，`vertex()` 里
-   `VERTEX += NORMAL * u_width`（蒙皮由 Godot 自动注入，见自检 `skinned=8`）。
-   新模型 `_OutlineWidth` 在 0.04…0.14 之间（旧样例统一 0.165），
-   `OUTLINE_GAIN` 由 0.12 提到 0.16 保持近似像素宽。
-   `_sync_outline_width()` 每帧按 `dist` 刷新宽度，实现 MToon 的
-   `_OutlineWidthMode=ScreenCoordinates`，镜头拉远时描边仍是近似像素宽。
+   `w = u_width * texture(u_owt, UV).r`（4 组脸部宽度图，256²）后
+   `VERTEX += NORMAL * w`（蒙皮由 Godot 自动注入，见自检 `skinned=8`）。
+   fragment 不再是纯黑：`_OutlineColor` 本身是发色/肤色系的深色，
+   按底色染 0.35、按太阳方向做冷暖偏移（`vec3(0.74,0.84,1.0)` →
+   `vec3(1.06,0.95,0.88)`）、受光侧叠一点暖边缘光。
+   `_OutlineWidth` 在 0.04…0.14 之间，`OUTLINE_GAIN=0.16`；
+   `_sync_outline_width()` 每帧按 `dist` 刷新宽度（MToon
+   `_OutlineWidthMode=ScreenCoordinates`）并同步人物朝向给定向边缘光。
 
 `--wb-toon` 自检打印实际生效数量，不是靠肉眼看画面：
 
 ```
-[megastructure-toon] surfaces=26 outlines=8 skinned=8 params=27 shaders=4 bands=3
-[megastructure-toon-check] surfaces=26 outlines=8 skinned=8 params=27 shaders=4 outline_mats=26
+[megastructure-toon] surfaces=26 outlines=8 skinned=8 params=27 shaders=4 bands=3 normals=8 widthmaps=4 metals=5
+[megastructure-toon-check] surfaces=26 outlines=8 skinned=8 params=27 shaders=4 outline_mats=26 normals=8 widthmaps=4 metals=5
 ```
+
+法线图 8 个、描边宽度图 4 个、金属硬质件 5 个都是硬数字：说明赛璐璐色阶
+真的落在发丝/皮肤的法线起伏上、脸部线宽真的由 `_OutlineWidthTexture` 逐 UV 控制，
+而不是把参数写在代码里却没接上资产。
 
 `skinned=8` 是硬校验：描边副本必须仍挂在 `Skeleton3D` 上且 `ArrayMesh` 带
 `ARRAY_FORMAT_BONES`，否则会退化成绑定姿态的静态鬼影。调试期踩过的两个坑：
@@ -301,6 +320,33 @@ Godot shader 语言不支持 `uniform float a, b, c;` 逗号声明（拆成单�
 `117,825,517,144,32,46,89,946` 变成 `374,898,442,134,39,19,38,772`：
 暗面/描边像素与中间调赛璐璐色阶都明显增多，紧裁剪区域量化色数 100 → 131，
 即三段明度与描边真的落到了像素上，而不是简单调亮/调暗。
+
+### 卡通渲染管线（本版补齐）
+
+上一版只有「三段明度 + 反面描边 + 均匀 fresnel 白边」，法线图、描边宽度图、
+定向光方向、硬质件材质层次全都没接；用户要的是**整条卡通渲染管线**，不是再调一次亮度。
+本版按 MToon / 二游成品的常规做法一次补齐四件事：
+
+1. **法线进色阶**：staging 把 `_BumpMap` 写成 glTF `normalTexture`，
+   `GLTFDocument` 给蒙皮网格生成 `TANGENT/BINORMAL`，shader 用
+   `mat3(TANGENT, BINORMAL, NORMAL)` 还原切线空间法线后参与 `shadeShift/shadeToony`
+   的明暗边界。发丝、脸颊、羽绒服的起伏现在会改变色阶位置，而不是贴着插值法线平涂。
+2. **定向边缘光**：`u_char_fwd` 每帧由 `face_yaw` 推出，取 `right = up × fwd`，
+   太阳在角色左右哪一侧决定轮廓暖（`TOON_RIM_WARM=(1.00,0.72,0.54)`）或
+   冷（`TOON_RIM_COOL=(0.42,0.62,1.00)`，呼应云海冷色），
+   `back = dot(fwd, -L)*0.5+0.5` 控制逆光强度；`_RimLift` 项被
+   `pow(1-dot(N,V), 2)` 门控，只在轮廓附近生效，不再整块给角色染色。
+3. **彩色 + 逐 UV 宽度描边**：`_OutlineWidthTexture` 在 vertex 里调制外扩量，
+   脸部 256² 宽度图让眼线/睫毛只在需要处留线；outline fragment 用
+   `_OutlineColor` × 底色染 × 太阳冷暖偏移，受光侧补暖高光，取代纯黑描边。
+4. **材质分层**：`mt` 标出拉链 / 齿链 / 按扣 / 发夹 / 颈饰等硬质件，
+   走 `pow(ndh, 96)` 硬高光带；头发仍走 `_spe` 发丝遮罩的「天使环」，
+   软布料不吃镜面。
+
+同机位角色裁剪区（x 615…680 / y 380…500、第 25 帧）指标：量化色数
+56 → 129、冷色像素占比 0 → 0.0019、明度直方图中间调
+`(hist[2..4])` 731 → 865，平均亮度 83.12 → 82.67 基本不变 —— 亮度没被抬，
+增加的是色阶层次、冷暖轮廓与线宽变化，这才是卡通渲染该有的变化方向。
 
 ### 运行时加载 + 动画状态机
 
@@ -580,6 +626,26 @@ node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --f
 # --wb-collide：wall/body inside=0 past_wall=0
 # 四套 diff 10.012 / 12.523 / 34.431 / 10.031 全 verdict ok；pck 渲 26 帧 10.012 / ok
 
+# 卡通渲染管线验收（本版）
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-toon-base --godot-args '--wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-toon-left --godot-args '--wb-stick=left --wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-toon-look --godot-args '--wb-stick=look --wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-toon-anim --godot-args '--wb-anim --wb-toon'
+node scripts/godot-shot.mjs --project three/megastructure/native --frames 26 --fps 4 \
+  --out /root/workspace/shots-toon-collide --godot-args '--wb-collide'
+# 应打印：[megastructure-toon] ... normals=8 widthmaps=4 metals=5
+# 应打印：[megastructure-toon-check] ... outline_mats=26 normals=8 widthmaps=4 metals=5
+# --wb-anim 依次 idle->walk(1.60) / walk->run(2.90) / run->idle(0.00)
+# --wb-collide：wall/body inside=0 past_wall=0
+# 五套 diff 10.012 / 5.059 / 11.487 / 2.875 / 2.875 全 verdict ok
+# --main-pack pck 渲 26 帧 2.875 / ok、无 shader 编译报错
+# 注：ensure-universe 的 three-watch guard 会周期性 bump __build，一次渲染里出现
+#     2~3 次冷启动 swap 重置 t，首末帧 diff 因此比上一版低；verdict 仍全 ok。
+
 # 立面阴影烘焙 + 近场 CSM 验收：同上三套
 node scripts/godot-shot.mjs --project three/megastructure/native --frames 32 --fps 4 \
   --out /root/workspace/shots-fac-final-base
@@ -807,14 +873,16 @@ A/B 拆开看：`shadow=1.0` 关掉立面图只留 CSM 收窄时色数 270、std
 f120 429→481）。高度雾仍保持 `fog_height=8` / `fog_height_density=0.0022`：
 试过抬到 14 / 26，画面指标几乎不变，就没有引入无谓的参数改动。
 
-`native.pck` 52480B、md5 `fae2706f925ffe0a86fa44324d8e34c3`（含修好冷启动的 `boot.gdc`
+`native.pck` 55440B、md5 `9e4082aa58c6b2c69be8465564ce2880`（含修好冷启动的 `boot.gdc`
 与 MMO 操控 + 自动漫游 + 碰撞 + 混凝土纹理 + 光照图烘焙 + 立面阴影烘焙 +
-近场 CSM + CC0 二游 VRM 角色加载 + MToon 赛璐璐渲染链 + AnimationTree 动画状态机 +
+近场 CSM + CC0 二游 VRM 角色加载 + 卡通渲染管线（MToon 赛璐璐分级 / 法线图 /
+定向冷暖边缘光 / 彩色逐 UV 宽度描边 / 硬质件高光）+ AnimationTree 动画状态机 +
 程序化人形回落版内置脚本），与 `18082/megastructure/native.pck` 一致；
 `18082/megastructure/megastructure.gd` 与本地源码 md5
-`402a78f6ce5e21ba788ab91599d15eed` 一致；
-`18082/megastructure/walker.glb` 5,809,372B、md5
-`02f8e99aa946036adc3e11fccffbf767`，与 `buildWalker()` 复现结果一致。
+`db2b13b7afca8c0bf70f276ec330c039` 一致；
+`18082/megastructure/walker.glb` 9,080,932B、md5
+`48e43afd4635731d736202f576cd223c`，与 `buildWalker()` 复现结果一致
+（比上一版大是因为补进了 8 张法线图与 4 张描边宽度图）。
 `three-watch.mjs` 会在源码/导出变化后自动部署并 bump `__build`，所以这次角色改动
 在手机上也会热重载生效（纹理与两张光照图是运行时生成的，pck 体积变化只来自 GDScript 代码
 （含 shader 字符串与生成代码），不含任何贴图资源；`walker.glb` 由 `build.mjs`
